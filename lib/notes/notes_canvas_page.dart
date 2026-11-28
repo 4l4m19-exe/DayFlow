@@ -18,7 +18,8 @@ enum _SaveStatus { saved, saving, offline, error }
 
 class NoteCanvasPage extends StatefulWidget {
   final NoteBoard initialBoard;
-  const NoteCanvasPage({super.key, required this.initialBoard});
+  final String? initialSearchQuery;
+  const NoteCanvasPage({super.key, required this.initialBoard, this.initialSearchQuery});
 
   @override
   State<NoteCanvasPage> createState() => _NoteCanvasPageState();
@@ -50,6 +51,10 @@ class _NoteCanvasPageState extends State<NoteCanvasPage> {
   _CanvasMode _mode = _CanvasMode.select;
   _SaveStatus _saveStatus = _SaveStatus.saved;
   bool _viewOnly = false;
+  bool _showCanvasSearch = false;
+  final TextEditingController _canvasSearchCtrl = TextEditingController();
+  List<String> _searchMatchIds = <String>[];
+  int _searchMatchIndex = 0;
   bool _multiSelectMode = false;
   bool _snapToGrid = false;
   bool _draggingElement = false;
@@ -132,6 +137,7 @@ class _NoteCanvasPageState extends State<NoteCanvasPage> {
       n.dispose();
     }
     _elementNotifiers.clear();
+    _canvasSearchCtrl.dispose();
     _liveDragDelta.dispose();
     _liveResizeSize.dispose();
     _transformCtrl.dispose();
@@ -166,7 +172,20 @@ class _NoteCanvasPageState extends State<NoteCanvasPage> {
         _rebuildSpatialAndNotifiers();
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _fitToContent(animate: false);
+        if (!mounted) return;
+        final initialQ = widget.initialSearchQuery?.trim() ?? '';
+        if (initialQ.isNotEmpty) {
+          setState(() {
+            _showCanvasSearch = true;
+            _canvasSearchCtrl.text = initialQ;
+          });
+          _runCanvasSearch(initialQ);
+          if (_searchMatchIds.isEmpty) {
+            _fitToContent(animate: false);
+          }
+        } else {
+          _fitToContent(animate: false);
+        }
       });
     } catch (e) {
       if (mounted) {
@@ -376,6 +395,72 @@ class _NoteCanvasPageState extends State<NoteCanvasPage> {
   void _resetView() {
     _transformCtrl.value = Matrix4.identity();
     _syncViewportAndMaybeExpand();
+  }
+
+  void _runCanvasSearch(String raw) {
+    final q = raw.trim().toLowerCase();
+    if (q.isEmpty) {
+      setState(() {
+        _searchMatchIds = <String>[];
+        _searchMatchIndex = 0;
+      });
+      return;
+    }
+    final tokens = q.split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
+    final matches = _elements
+        .where((e) {
+          final txt = e.searchableText();
+          return tokens.every(txt.contains);
+        })
+        .map((e) => e.id)
+        .toList();
+    setState(() {
+      _searchMatchIds = matches;
+      _searchMatchIndex = 0;
+    });
+    if (matches.isNotEmpty) {
+      _focusElementById(matches.first);
+    }
+  }
+
+  void _stepCanvasSearch(int delta) {
+    if (_searchMatchIds.isEmpty) return;
+    DayFlowFeedback.tap();
+    final nextIdx = (_searchMatchIndex + delta) % _searchMatchIds.length;
+    setState(() => _searchMatchIndex = nextIdx < 0 ? _searchMatchIds.length - 1 : nextIdx);
+    _focusElementById(_searchMatchIds[_searchMatchIndex]);
+  }
+
+  void _focusElementById(String id) {
+    final idx = _elements.indexWhere((e) => e.id == id);
+    if (idx < 0 || !mounted) return;
+    final el = _elements[idx];
+    final size = MediaQuery.of(context).size;
+    final viewW = size.width;
+    final viewH = (size.height - 150).clamp(240.0, 2000.0);
+    final scale = _currentScale.clamp(0.75, 1.25).toDouble();
+    final cx = el.x + el.width / 2;
+    final cy = el.y + el.height / 2;
+    final tx = viewW / 2 - cx * scale;
+    final ty = viewH / 2 - cy * scale;
+    final m = Matrix4.identity()
+      ..setEntry(0, 0, scale)
+      ..setEntry(1, 1, scale)
+      ..setEntry(2, 2, scale)
+      ..setEntry(0, 3, tx)
+      ..setEntry(1, 3, ty);
+    _transformCtrl.value = m;
+    if (!_viewOnly) {
+      setState(() {
+        _mode = _CanvasMode.select;
+        _selectedIds
+          ..clear()
+          ..add(el.id);
+      });
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _syncViewportAndMaybeExpand();
+    });
   }
 
   void _syncViewportAndMaybeExpand() {
@@ -691,6 +776,7 @@ class _NoteCanvasPageState extends State<NoteCanvasPage> {
     if (uid == null) return;
     final rec = await showModalBottomSheet<({File file, String title, int durationMs})>(
       context: context,
+      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       isScrollControlled: true,
       showDragHandle: true,
       builder: (_) => const NoteAudioRecorderSheet(),
@@ -744,6 +830,7 @@ class _NoteCanvasPageState extends State<NoteCanvasPage> {
     if (uid == null) return;
     final raw = await showModalBottomSheet<String>(
       context: context,
+      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
@@ -997,6 +1084,7 @@ class _NoteCanvasPageState extends State<NoteCanvasPage> {
   void _openPropertiesSheet(NoteElement el) {
     showModalBottomSheet<void>(
       context: context,
+      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
@@ -1048,6 +1136,7 @@ class _NoteCanvasPageState extends State<NoteCanvasPage> {
   Future<void> _openBoardSettings() async {
     final updated = await showModalBottomSheet<NoteBoard>(
       context: context,
+      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
@@ -1063,6 +1152,7 @@ class _NoteCanvasPageState extends State<NoteCanvasPage> {
   Future<void> _openCanvasMenuSheet() async {
     await showModalBottomSheet<void>(
       context: context,
+      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       showDragHandle: true,
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       builder: (ctx) => StatefulBuilder(
@@ -1301,6 +1391,21 @@ class _NoteCanvasPageState extends State<NoteCanvasPage> {
               ),
             ],
             IconButton(
+              tooltip: 'Search inside note',
+              onPressed: () {
+                DayFlowFeedback.tap();
+                setState(() {
+                  _showCanvasSearch = !_showCanvasSearch;
+                  if (!_showCanvasSearch) {
+                    _canvasSearchCtrl.clear();
+                    _searchMatchIds = <String>[];
+                    _searchMatchIndex = 0;
+                  }
+                });
+              },
+              icon: Icon(_showCanvasSearch ? Icons.search_off_rounded : Icons.search_rounded, size: 20),
+            ),
+            IconButton(
               tooltip: 'Canvas tools & settings',
               onPressed: _openCanvasMenuSheet,
               icon: const Icon(Icons.more_horiz_rounded),
@@ -1432,21 +1537,143 @@ class _NoteCanvasPageState extends State<NoteCanvasPage> {
                           Positioned.fill(
                             child: _buildScreenSpaceSelectionOverlay(singleSelected, wide),
                           ),
-                        // Collapsible Pen Controls (hidden automatically when drawing, toggled by bottom Pen button)
-                        if (_mode == _CanvasMode.draw && _showDrawControls)
-                          Positioned(
-                            bottom: 78,
-                            left: 14,
-                            right: 14,
-                            child: Center(child: _buildDrawingToolbar()),
+                        // Floating In-Canvas Search Bar (searches every element on this board & jumps to matches!)
+                        Positioned(
+                          top: 12,
+                          left: 14,
+                          right: 14,
+                          child: AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 190),
+                            switchInCurve: Curves.easeOutCubic,
+                            switchOutCurve: Curves.easeInCubic,
+                            transitionBuilder: (child, anim) => FadeTransition(
+                              opacity: anim,
+                              child: SlideTransition(
+                                position: Tween<Offset>(begin: const Offset(0, -0.18), end: Offset.zero).animate(anim),
+                                child: child,
+                              ),
+                            ),
+                            child: !_showCanvasSearch
+                                ? const SizedBox.shrink()
+                                : Center(
+                                    key: const ValueKey<String>('canvas_search_bar'),
+                              child: Material(
+                                elevation: 8,
+                                color: scheme.surface,
+                                borderRadius: BorderRadius.circular(20),
+                                child: Container(
+                                  constraints: const BoxConstraints(maxWidth: 420),
+                                  padding: const EdgeInsets.fromLTRB(12, 4, 6, 4),
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(20),
+                                    border: Border.all(color: scheme.primary.withValues(alpha: .30)),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(Icons.search_rounded, size: 19, color: scheme.primary),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: TextField(
+                                          controller: _canvasSearchCtrl,
+                                          autofocus: widget.initialSearchQuery == null,
+                                          onChanged: _runCanvasSearch,
+                                          onSubmitted: (_) => _stepCanvasSearch(1),
+                                          style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                                          decoration: const InputDecoration(
+                                            hintText: 'Find text, table, link, timer…',
+                                            isDense: true,
+                                            filled: false,
+                                            border: InputBorder.none,
+                                            enabledBorder: InputBorder.none,
+                                            focusedBorder: InputBorder.none,
+                                          ),
+                                        ),
+                                      ),
+                                      if (_canvasSearchCtrl.text.trim().isNotEmpty)
+                                        Padding(
+                                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                                          child: Text(
+                                            _searchMatchIds.isEmpty ? '0/0' : '${_searchMatchIndex + 1}/${_searchMatchIds.length}',
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w800,
+                                              color: _searchMatchIds.isEmpty ? scheme.error : scheme.primary,
+                                            ),
+                                          ),
+                                        ),
+                                      if (_searchMatchIds.length > 1) ...[
+                                        IconButton(
+                                          visualDensity: VisualDensity.compact,
+                                          tooltip: 'Previous match',
+                                          onPressed: () => _stepCanvasSearch(-1),
+                                          icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 20),
+                                        ),
+                                        IconButton(
+                                          visualDensity: VisualDensity.compact,
+                                          tooltip: 'Next match',
+                                          onPressed: () => _stepCanvasSearch(1),
+                                          icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 20),
+                                        ),
+                                      ],
+                                      IconButton(
+                                        visualDensity: VisualDensity.compact,
+                                        tooltip: 'Close search',
+                                        onPressed: () => setState(() {
+                                          _showCanvasSearch = false;
+                                          _canvasSearchCtrl.clear();
+                                          _searchMatchIds = <String>[];
+                                          _searchMatchIndex = 0;
+                                        }),
+                                        icon: const Icon(Icons.close_rounded, size: 18),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
                           ),
+                        ),
+                        // Collapsible Pen Controls (hidden automatically when drawing, toggled by bottom Pen button)
+                        Positioned(
+                          bottom: 78,
+                          left: 14,
+                          right: 14,
+                          child: AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 210),
+                            switchInCurve: Curves.easeOutCubic,
+                            switchOutCurve: Curves.easeInCubic,
+                            transitionBuilder: (child, anim) => FadeTransition(
+                              opacity: anim,
+                              child: SlideTransition(
+                                position: Tween<Offset>(begin: const Offset(0, 0.22), end: Offset.zero).animate(anim),
+                                child: child,
+                              ),
+                            ),
+                            child: (_mode == _CanvasMode.draw && _showDrawControls)
+                                ? Center(key: const ValueKey('pen_studio'), child: _buildDrawingToolbar())
+                                : const SizedBox.shrink(),
+                          ),
+                        ),
                         // Contextual multi-select action bar
-                        if (_selectedIds.length > 1)
-                          Positioned(
-                            top: 12,
-                            left: 14,
-                            right: 14,
-                            child: Center(
+                        Positioned(
+                          top: 12,
+                          left: 14,
+                          right: 14,
+                          child: AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 190),
+                            switchInCurve: Curves.easeOutCubic,
+                            switchOutCurve: Curves.easeInCubic,
+                            transitionBuilder: (child, anim) => FadeTransition(
+                              opacity: anim,
+                              child: ScaleTransition(
+                                scale: Tween<double>(begin: 0.92, end: 1.0).animate(anim),
+                                child: child,
+                              ),
+                            ),
+                            child: _selectedIds.length <= 1
+                                ? const SizedBox.shrink()
+                                : Center(
+                                    key: const ValueKey('multi_select_bar'),
                               child: Material(
                                 elevation: 4,
                                 color: scheme.surface,
@@ -1467,6 +1694,7 @@ class _NoteCanvasPageState extends State<NoteCanvasPage> {
                               ),
                             ),
                           ),
+                        ),
                         // Floating bottom workspace dock
                         Positioned(
                           left: 14,
@@ -1902,6 +2130,9 @@ class _NoteCanvasPageState extends State<NoteCanvasPage> {
     });
     await showModalBottomSheet<void>(
       context: context,
+      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
+      isScrollControlled: true,
+      useSafeArea: true,
       showDragHandle: true,
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       builder: (ctx) {
@@ -1924,7 +2155,7 @@ class _NoteCanvasPageState extends State<NoteCanvasPage> {
               },
             );
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(20, 4, 20, 22),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -1980,7 +2211,7 @@ class _NoteCanvasPageState extends State<NoteCanvasPage> {
                     borderRadius: BorderRadius.circular(20),
                     border: Border.all(color: scheme.error.withValues(alpha: .22)),
                   ),
-                  child: actionRow(Icons.delete_outline_rounded, 'Delete', 'Remove from canvas and Supabase', scheme.error, _deleteSelected),
+                  child: actionRow(Icons.delete_outline_rounded, 'Delete', 'Remove from this note', scheme.error, _deleteSelected),
                 ),
               ],
             ),

@@ -19,7 +19,30 @@ import 'notes/notes_home_page.dart';
 import 'notes/notes_models.dart';
 import 'notes/notes_repository.dart';
 
-const appName = 'DayFlow';
+const appName = 'Day Flow';
+
+void showAutoDismissSnackBar(
+  BuildContext context,
+  String message, {
+  SnackBarAction? action,
+  Duration duration = const Duration(seconds: 3),
+}) {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  if (messenger == null) return;
+  messenger.clearSnackBars();
+  final controller = messenger.showSnackBar(
+    SnackBar(
+      content: Text(message),
+      action: action,
+      duration: duration,
+    ),
+  );
+  Future<void>.delayed(duration, () {
+    try {
+      controller.close();
+    } catch (_) {}
+  });
+}
 
 final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
 
@@ -469,9 +492,9 @@ class SetupRequiredApp extends StatelessWidget {
                   children: [
                     Icon(Icons.auto_awesome_rounded, color: accent, size: 42),
                     const SizedBox(height: 18),
-                    const Text('Connect your cloud database', style: TextStyle(fontSize: 25, fontWeight: FontWeight.w800)),
+                    const Text('Cloud sync setup', style: TextStyle(fontSize: 25, fontWeight: FontWeight.w800)),
                     const SizedBox(height: 10),
-                    const Text('The Supabase project is configured in this build. This screen is only a setup fallback.'),
+                    const Text('Cloud sync is already configured for this app.'),
                     const SizedBox(height: 20),
                     Text('Run flutter run from the project folder', style: TextStyle(color: accent)),
                   ],
@@ -483,11 +506,46 @@ class SetupRequiredApp extends StatelessWidget {
       );
 }
 
+class _DayFlowPageTransitionsBuilder extends PageTransitionsBuilder {
+  const _DayFlowPageTransitionsBuilder();
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    if (MediaQuery.of(context).disableAnimations) return child;
+    final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
+    return FadeTransition(
+      opacity: curved,
+      child: SlideTransition(
+        position: Tween<Offset>(begin: const Offset(0, 0.035), end: Offset.zero).animate(curved),
+        child: child,
+      ),
+    );
+  }
+}
+
 ThemeData buildAppTheme() {
   final light = AppPreferences.palette.isLight;
   return ThemeData(
     brightness: light ? Brightness.light : Brightness.dark,
     scaffoldBackgroundColor: bg,
+    splashColor: accent.withValues(alpha: light ? .10 : .14),
+    highlightColor: accent.withValues(alpha: .06),
+    hoverColor: accent.withValues(alpha: .05),
+    pageTransitionsTheme: const PageTransitionsTheme(
+      builders: {
+        TargetPlatform.android: _DayFlowPageTransitionsBuilder(),
+        TargetPlatform.iOS: _DayFlowPageTransitionsBuilder(),
+        TargetPlatform.macOS: _DayFlowPageTransitionsBuilder(),
+        TargetPlatform.windows: _DayFlowPageTransitionsBuilder(),
+        TargetPlatform.linux: _DayFlowPageTransitionsBuilder(),
+      },
+    ),
     colorScheme: light
         ? ColorScheme.light(
             primary: accent,
@@ -548,7 +606,7 @@ ThemeData buildAppTheme() {
         elevation: 0,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         textStyle: const TextStyle(fontWeight: FontWeight.w800, letterSpacing: -.1),
-      ),
+      ).copyWith(animationDuration: const Duration(milliseconds: 180)),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
@@ -556,7 +614,13 @@ ThemeData buildAppTheme() {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         side: BorderSide(color: outlineColor),
         textStyle: const TextStyle(fontWeight: FontWeight.w700),
-      ),
+      ).copyWith(animationDuration: const Duration(milliseconds: 180)),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: const ButtonStyle(animationDuration: Duration(milliseconds: 180)),
+    ),
+    iconButtonTheme: IconButtonThemeData(
+      style: const ButtonStyle(animationDuration: Duration(milliseconds: 180)),
     ),
     chipTheme: ChipThemeData(
       backgroundColor: panel2,
@@ -567,6 +631,7 @@ ThemeData buildAppTheme() {
     ),
     segmentedButtonTheme: SegmentedButtonThemeData(
       style: ButtonStyle(
+        animationDuration: const Duration(milliseconds: 180),
         shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
         side: WidgetStatePropertyAll(BorderSide(color: outlineColor)),
         backgroundColor: WidgetStateProperty.resolveWith(
@@ -617,17 +682,82 @@ class StudyFlowApp extends StatefulWidget {
 }
 
 class _StudyFlowAppState extends State<StudyFlowApp> with WidgetsBindingObserver {
+  Timer? _connectivityTimer;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _startConnectivityWatcher();
   }
 
   @override
   void dispose() {
+    _connectivityTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     NotificationService.instance.stopForegroundAlarmWatcher();
     super.dispose();
+  }
+
+  bool _checkingConnectivity = false;
+  DateTime? _lastSilentFlushAt;
+
+  void _startConnectivityWatcher() {
+    _connectivityTimer?.cancel();
+    _connectivityTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      unawaited(_checkConnectivityAndAutoSync());
+    });
+  }
+
+  Future<void> _checkConnectivityAndAutoSync() async {
+    if (_checkingConnectivity || currentUid() == null) return;
+    _checkingConnectivity = true;
+    try {
+      final wasOffline = !DayFlowConnectivity.isOnline.value;
+      final pendingPlanner = await PlannerRepository.pendingCount();
+      final pendingNotes = await NotesRepository.pendingCount();
+      final pendingProfile = await ProfileRepository.hasPendingProfile();
+      final beforeCount = pendingPlanner + pendingNotes + (pendingProfile ? 1 : 0);
+      final hasPending = beforeCount > 0;
+      if (!wasOffline && !hasPending) return;
+
+      // When already online, throttle background retries so failed items don't spam every 4s.
+      if (!wasOffline && _lastSilentFlushAt != null && DateTime.now().difference(_lastSilentFlushAt!).inSeconds < 20) {
+        return;
+      }
+
+      final nowOnline = await DayFlowConnectivity.probeInternet();
+      if (!nowOnline) return;
+
+      // Only show the "Back online — syncing your changes…" banner when actually reconnecting from offline.
+      if (wasOffline) {
+        DayFlowConnectivity.isSyncing.value = true;
+      } else {
+        _lastSilentFlushAt = DateTime.now();
+      }
+      try {
+        await ProfileRepository.flushPending();
+        await PlannerRepository.flushPending();
+        await NotesRepository.flushPending();
+        if (wasOffline) {
+          await NotificationService.instance.syncForCurrentUser();
+        }
+        final afterCount = (await PlannerRepository.pendingCount()) +
+            (await NotesRepository.pendingCount()) +
+            ((await ProfileRepository.hasPendingProfile()) ? 1 : 0);
+        if (wasOffline || afterCount < beforeCount) {
+          DayFlowConnectivity.notifySynced();
+        }
+      } catch (e) {
+        debugPrint('Auto-sync on reconnect error: $e');
+      } finally {
+        if (wasOffline) {
+          DayFlowConnectivity.isSyncing.value = false;
+        }
+      }
+    } finally {
+      _checkingConnectivity = false;
+    }
   }
 
   @override
@@ -652,8 +782,19 @@ class _StudyFlowAppState extends State<StudyFlowApp> with WidgetsBindingObserver
           unawaited(NotificationService.instance.checkActiveAlarmOnResume());
         });
       }
-      await PlannerRepository.flushPending();
-      await NotesRepository.flushPending();
+      final wasOffline = !DayFlowConnectivity.isOnline.value;
+      if (await DayFlowConnectivity.probeInternet()) {
+        await DayFlowConnectivity.ensureFreshSession();
+        if (wasOffline) DayFlowConnectivity.isSyncing.value = true;
+        try {
+          await ProfileRepository.flushPending();
+          await PlannerRepository.flushPending();
+          await NotesRepository.flushPending();
+          if (wasOffline) DayFlowConnectivity.notifySynced();
+        } finally {
+          if (wasOffline) DayFlowConnectivity.isSyncing.value = false;
+        }
+      }
       await NotificationService.instance.syncForCurrentUser();
     } catch (e) {
       debugPrint('Could not refresh planner services after resume: $e');
@@ -668,20 +809,120 @@ class _StudyFlowAppState extends State<StudyFlowApp> with WidgetsBindingObserver
           title: appName,
           debugShowCheckedModeBanner: false,
           theme: buildAppTheme(),
+          themeAnimationDuration: const Duration(milliseconds: 280),
+          themeAnimationCurve: Curves.easeOutCubic,
           home: ValueListenableBuilder<PlannerEvent?>(
             valueListenable: NotificationService.instance.activeAlarmNotifier,
             builder: (context, activeAlarm, _) {
               if (activeAlarm != null) {
                 return AlarmPopDialog(event: activeAlarm);
               }
-              return StreamBuilder<AuthState>(
-                stream: supabase.auth.onAuthStateChange,
-                builder: (context, snapshot) => supabase.auth.currentSession == null ? const AuthScreen() : const MainShell(),
+              return _DayFlowSplashGate(
+                child: StreamBuilder<AuthState>(
+                  stream: supabase.auth.onAuthStateChange,
+                  builder: (context, snapshot) => supabase.auth.currentSession == null ? const AuthScreen() : const MainShell(),
+                ),
               );
             },
           ),
         ),
       );
+}
+
+class DayFlowLogo extends StatelessWidget {
+  final double size;
+  const DayFlowLogo({super.key, this.size = 54});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            colors: [Color(0xFF8E7CFF), Color(0xFF5CE1C6)],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+          borderRadius: BorderRadius.circular(size * 0.28),
+          boxShadow: [
+            BoxShadow(
+              color: const Color(0xFF8E7CFF).withValues(alpha: .32),
+              blurRadius: size * 0.34,
+              offset: Offset(0, size * 0.12),
+            ),
+          ],
+        ),
+        child: Icon(Icons.auto_awesome_rounded, color: Colors.white, size: size * 0.54),
+      );
+}
+
+class _DayFlowSplashGate extends StatefulWidget {
+  final Widget child;
+  const _DayFlowSplashGate({required this.child});
+
+  @override
+  State<_DayFlowSplashGate> createState() => _DayFlowSplashGateState();
+}
+
+class _DayFlowSplashGateState extends State<_DayFlowSplashGate> {
+  bool _showSplash = true;
+
+  @override
+  void initState() {
+    super.initState();
+    Future<void>.delayed(const Duration(milliseconds: 950), () {
+      if (mounted) setState(() => _showSplash = false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        widget.child,
+        IgnorePointer(
+          ignoring: !_showSplash,
+          child: AnimatedOpacity(
+            opacity: _showSplash ? 1.0 : 0.0,
+            duration: const Duration(milliseconds: 360),
+            curve: Curves.easeOutCubic,
+            child: Container(
+              color: const Color(0xFF0D101E),
+              alignment: Alignment.center,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const DayFlowLogo(size: 86),
+                  const SizedBox(height: 18),
+                  const Text(
+                    appName,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 28,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: -0.6,
+                      decoration: TextDecoration.none,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Plan • Focus • Achieve',
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: .62),
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.4,
+                      decoration: TextDecoration.none,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 class AuthScreen extends StatefulWidget {
@@ -776,22 +1017,7 @@ class _AuthScreenState extends State<AuthScreen> {
                       children: [
                         Row(
                           children: [
-                            Container(
-                              width: 54,
-                              height: 54,
-                              decoration: BoxDecoration(
-                                gradient: LinearGradient(
-                                  colors: [accent, mint],
-                                  begin: Alignment.topLeft,
-                                  end: Alignment.bottomRight,
-                                ),
-                                borderRadius: BorderRadius.circular(18),
-                                boxShadow: [
-                                  BoxShadow(color: accent.withValues(alpha: .32), blurRadius: 20, offset: const Offset(0, 8)),
-                                ],
-                              ),
-                              child: const Icon(Icons.auto_awesome_rounded, color: Colors.white, size: 28),
-                            ),
+                            const DayFlowLogo(size: 54),
                             const SizedBox(width: 14),
                             Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1218,17 +1444,20 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> {
   int index = 0;
+  int _prevIndex = 0;
   final _dashboardKey = GlobalKey<_DashboardPageState>();
   final _plannerKey = GlobalKey<_PlannerPageState>();
   final _notesKey = GlobalKey<NotesHomePageState>();
   final _insightsKey = GlobalKey<_InsightsPageState>();
 
-  final titles = const ['DayFlow', 'Planner', 'Notes', 'Focus', 'Insights'];
+  final titles = const ['Day Flow', 'Planner', 'Notes', 'Focus', 'Insights'];
 
   @override
   void initState() {
     super.initState();
     NotificationService.instance.onAlarmTriggered = _showInAppAlarm;
+    NotesRepository.onCountdownAlertsChanged = NotificationService.instance.syncForCurrentUser;
+    DayFlowConnectivity.syncRevision.addListener(_onCloudSynced);
     unawaited(AppPreferences.loadItemAlarms());
     unawaited(() async {
       await NotificationService.instance.checkActiveAlarmOnResume();
@@ -1237,8 +1466,13 @@ class _MainShellState extends State<MainShell> {
     NotificationService.instance.startForegroundAlarmWatcher();
   }
 
+  void _onCloudSynced() {
+    if (mounted) _refreshPage(index);
+  }
+
   @override
   void dispose() {
+    DayFlowConnectivity.syncRevision.removeListener(_onCloudSynced);
     if (NotificationService.instance.onAlarmTriggered == _showInAppAlarm) {
       NotificationService.instance.onAlarmTriggered = null;
     }
@@ -1252,6 +1486,7 @@ class _MainShellState extends State<MainShell> {
   Future<void> _quickAdd() async {
     final choice = await showModalBottomSheet<String>(
       context: context,
+      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       showDragHandle: true,
       builder: (ctx) => SafeArea(
         child: Padding(
@@ -1302,9 +1537,15 @@ class _MainShellState extends State<MainShell> {
                 children: [
                   Expanded(child: _sheetAction(ctx, 'task', Icons.task_alt_rounded, 'Task', accent)),
                   const SizedBox(width: 10),
-                  Expanded(child: _sheetAction(ctx, 'deadline', Icons.flag_circle_outlined, 'Deadline', mint)),
-                  const SizedBox(width: 10),
+                  Expanded(child: _sheetAction(ctx, 'deadline', Icons.flag_circle_outlined, 'Deadline', dangerColor)),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
                   Expanded(child: _sheetAction(ctx, 'event', Icons.event_rounded, 'Event', orange)),
+                  const SizedBox(width: 10),
+                  Expanded(child: _sheetAction(ctx, 'note', Icons.dashboard_customize_outlined, 'Note', mint)),
                 ],
               ),
             ],
@@ -1314,9 +1555,18 @@ class _MainShellState extends State<MainShell> {
     );
     if (choice == null || !mounted) return;
 
+    if (choice == 'note') {
+      setState(() => index = 2);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _notesKey.currentState?.createNewNote();
+      });
+      return;
+    }
+
     if (choice == 'quick') {
       final text = await showModalBottomSheet<String>(
         context: context,
+        sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
         isScrollControlled: true,
         useSafeArea: true,
         showDragHandle: true,
@@ -1364,9 +1614,14 @@ class _MainShellState extends State<MainShell> {
     }
   }
 
-  Widget _sheetAction(BuildContext ctx, String value, IconData icon, String label, Color color) => InkWell(
-        borderRadius: BorderRadius.circular(18),
-        onTap: () => Navigator.pop(ctx, value),
+  Widget _sheetAction(BuildContext ctx, String value, IconData icon, String label, Color color) => DayFlowPressable(
+        haptic: false,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: () {
+            DayFlowFeedback.confirm();
+            Navigator.pop(ctx, value);
+          },
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 16),
           decoration: BoxDecoration(
@@ -1386,6 +1641,7 @@ class _MainShellState extends State<MainShell> {
               Text(label, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5), overflow: TextOverflow.ellipsis),
             ],
           ),
+        ),
         ),
       );
 
@@ -1471,7 +1727,11 @@ class _MainShellState extends State<MainShell> {
 
   void _navigateTo(int target, {String? plannerFilter}) {
     if (target < 0 || target >= titles.length) return;
-    setState(() => index = target);
+    if (target != index) DayFlowFeedback.tap();
+    setState(() {
+      _prevIndex = index;
+      index = target;
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (target == 1 && plannerFilter != null) {
@@ -1508,13 +1768,32 @@ class _MainShellState extends State<MainShell> {
               child: const Icon(Icons.auto_awesome_rounded, color: Colors.white, size: 18),
             ),
             const SizedBox(width: 10),
-            Text(titles[index], style: const TextStyle(fontWeight: FontWeight.w900, letterSpacing: -.4)),
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 180),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              transitionBuilder: (child, anim) => FadeTransition(
+                opacity: anim,
+                child: SlideTransition(
+                  position: Tween<Offset>(begin: const Offset(0, 0.18), end: Offset.zero).animate(anim),
+                  child: child,
+                ),
+              ),
+              child: Text(
+                titles[index],
+                key: ValueKey<String>(titles[index]),
+                style: const TextStyle(fontWeight: FontWeight.w900, letterSpacing: -.4),
+              ),
+            ),
           ],
         ),
         actions: [
           IconButton(
             tooltip: 'Quick create',
-            onPressed: _quickAdd,
+            onPressed: () {
+              DayFlowFeedback.confirm();
+              _quickAdd();
+            },
             icon: Container(
               padding: const EdgeInsets.all(6),
               decoration: BoxDecoration(color: accent.withValues(alpha: .14), borderRadius: BorderRadius.circular(11)),
@@ -1545,7 +1824,89 @@ class _MainShellState extends State<MainShell> {
           const SizedBox(width: 6),
         ],
       ),
-      body: SafeArea(child: IndexedStack(index: index, children: pages)),
+      body: SafeArea(
+        child: Column(
+          children: [
+            ValueListenableBuilder<bool>(
+              valueListenable: DayFlowConnectivity.isOnline,
+              builder: (ctx, online, _) => ValueListenableBuilder<bool>(
+                valueListenable: DayFlowConnectivity.isSyncing,
+                builder: (ctx, syncing, _) => AnimatedSize(
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOutCubic,
+                  child: (online && !syncing)
+                      ? const SizedBox.shrink()
+                      : Builder(builder: (_) {
+                  final color = syncing ? accent : orange;
+                  return Material(
+                    color: color.withValues(alpha: .16),
+                    child: InkWell(
+                      onTap: syncing
+                          ? null
+                          : () async {
+                              final ok = await DayFlowConnectivity.probeInternet();
+                              if (ok) {
+                                DayFlowConnectivity.isSyncing.value = true;
+                                try {
+                                  await ProfileRepository.flushPending();
+                                  await PlannerRepository.flushPending();
+                                  await NotesRepository.flushPending();
+                                  _refreshPage(index);
+                                } finally {
+                                  DayFlowConnectivity.isSyncing.value = false;
+                                }
+                              }
+                            },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                        child: Row(
+                          children: [
+                            Icon(syncing ? Icons.sync_rounded : Icons.cloud_off_rounded, size: 15, color: color),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                syncing
+                                    ? 'Back online — syncing your changes…'
+                                    : 'Offline mode — changes save locally & sync when online',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: color),
+                              ),
+                            ),
+                            if (!syncing)
+                              Text('Retry', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900, color: color)),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                }),
+                ),
+              ),
+            ),
+            Expanded(
+              child: TweenAnimationBuilder<double>(
+                key: ValueKey<int>(index),
+                tween: Tween<double>(begin: 0.0, end: 1.0),
+                duration: const Duration(milliseconds: 260),
+                curve: Curves.easeOutCubic,
+                builder: (context, t, child) {
+                  final dir = index >= _prevIndex ? 1.0 : -1.0;
+                  final dx = dir * 32.0 * (1.0 - t);
+                  return Opacity(
+                    opacity: t.clamp(0.0, 1.0),
+                    child: Transform.translate(
+                      offset: Offset(dx, 0),
+                      child: child,
+                    ),
+                  );
+                },
+                child: IndexedStack(index: index, children: pages),
+              ),
+            ),
+          ],
+        ),
+      ),
       bottomNavigationBar: Container(
         decoration: BoxDecoration(
           color: panel,
@@ -1746,8 +2107,13 @@ class PlannerRepository {
 
   static Future<List<Map<String, dynamic>>> selectRows(String table, {String? orderBy, bool ascending = true}) async {
     final uid = _uid();
+    if (DayFlowConnectivity.shouldSkipNetwork) {
+      return _sortRows(await _readCached(uid, table), orderBy, ascending);
+    }
     try {
-      final result = await supabase.from(table).select().eq('user_id', uid);
+      await DayFlowConnectivity.ensureFreshSession();
+      final result = await supabase.from(table).select().eq('user_id', uid).timeout(const Duration(milliseconds: 2500));
+      DayFlowConnectivity.markOnline();
       var rows = (result as List).whereType<Map>().map((r) => Map<String, dynamic>.from(r)).toList();
       final queue = await _readQueue(uid);
       for (final op in queue.where((op) => op['table'] == table)) {
@@ -1773,10 +2139,25 @@ class PlannerRepository {
       await _writeCached(uid, table, rows);
       return rows;
     } catch (e) {
+      if (DayFlowConnectivity.isJwtExpiredError(e)) {
+        final refreshed = await DayFlowConnectivity.ensureFreshSession(force: true);
+        if (refreshed) {
+          try {
+            final retryRes = await supabase.from(table).select().eq('user_id', uid).timeout(const Duration(milliseconds: 2500));
+            DayFlowConnectivity.markOnline();
+            final rows = (retryRes as List).whereType<Map>().map((r) => Map<String, dynamic>.from(r)).toList();
+            _sortRows(rows, orderBy, ascending);
+            await _writeCached(uid, table, rows);
+            return rows;
+          } catch (_) {}
+        }
+        return _sortRows(await _readCached(uid, table), orderBy, ascending);
+      }
       final message = '$e'.toLowerCase();
       final isDatabaseError = e.runtimeType.toString().toLowerCase().contains('postgrest') ||
           message.contains('pgrst') || message.contains('column') || message.contains('relation') || message.contains('permission denied');
       if (isDatabaseError) rethrow;
+      DayFlowConnectivity.markOffline();
       final prefs = await _prefs();
       final hasCache = prefs.containsKey(_cacheKey(uid, table));
       if (hasCache) return _sortRows(await _readCached(uid, table), orderBy, ascending);
@@ -1834,7 +2215,7 @@ class PlannerRepository {
     await _writeCached(uid, table, cache);
     await _enqueue(uid, {'action': 'insert', 'table': table, 'id': row['id'], 'user_id': uid, 'row': row, 'queued_at': now});
     await _recordHistory(uid, table, '${row['id']}', 'created', after: row);
-    await flushPending();
+    if (!DayFlowConnectivity.shouldSkipNetwork) unawaited(flushPending());
     return row;
   }
 
@@ -1853,7 +2234,7 @@ class PlannerRepository {
     await _writeCached(uid, table, cache);
     await _enqueue(uid, {'action': 'update', 'table': table, 'id': id, 'user_id': uid, 'row': after, 'values': <String, dynamic>{...values, 'updated_at': now}, 'baseUpdatedAt': before['updated_at'], 'queued_at': now});
     await _recordHistory(uid, table, id, 'edited', before: before, after: after);
-    await flushPending();
+    if (!DayFlowConnectivity.shouldSkipNetwork) unawaited(flushPending());
     return after;
   }
 
@@ -1871,14 +2252,33 @@ class PlannerRepository {
       await _writeQueue(uid, queue);
     });
     final now = DateTime.now().toUtc().toIso8601String();
-    // Delete directly on Supabase immediately; only queue for retry if offline
-    try {
-      await supabase.from(table).delete().eq('id', id).eq('user_id', uid);
-    } catch (e) {
-      debugPrint('Delete queued for offline sync ($table/$id): $e');
+    // Always return immediately (0ms UI) and fire cloud delete in background!
+    if (DayFlowConnectivity.shouldSkipNetwork) {
       await _enqueue(uid, {'action': 'delete', 'table': table, 'id': id, 'user_id': uid, 'before': before, 'baseUpdatedAt': null, 'queued_at': now});
+    } else {
+      unawaited(() async {
+        try {
+          await supabase.from(table).delete().eq('id', id).eq('user_id', uid).timeout(const Duration(milliseconds: 2500));
+        } catch (e) {
+          DayFlowConnectivity.markOffline();
+          debugPrint('Delete queued for offline sync ($table/$id): $e');
+          await _enqueue(uid, {'action': 'delete', 'table': table, 'id': id, 'user_id': uid, 'before': before, 'baseUpdatedAt': null, 'queued_at': now});
+        }
+      }());
     }
     await _recordHistory(uid, table, id, 'deleted', before: before);
+  }
+
+  static bool _timestampsDifferSignificantly(dynamic a, dynamic b) {
+    final da = DateTime.tryParse('$a')?.toUtc();
+    final db = DateTime.tryParse('$b')?.toUtc();
+    if (da == null || db == null) return false;
+    return da.difference(db).inSeconds.abs() > 2;
+  }
+
+  static bool _isPermanentPlannerError(Object e) {
+    final msg = '$e'.toLowerCase();
+    return msg.contains('22p02') || msg.contains('pgrst204') || msg.contains('42703') || msg.contains('42p01') || msg.contains('23502') || msg.contains('23503');
   }
 
   static Future<void> flushPending() async {
@@ -1892,58 +2292,79 @@ class PlannerRepository {
     _isFlushing = true;
     final completed = Completer<void>();
     _flushCompleter = completed;
+    var syncedAny = false;
     try {
+      await DayFlowConnectivity.ensureFreshSession();
       final queue = await _readQueue(uid);
       if (queue.isEmpty) return;
       final snapshotKeys = queue.map(_queueOperationKey).toSet();
       final remaining = <Map<String, dynamic>>[];
       final conflicts = await _readConflicts(uid);
-      queueLoop:
+
+      Future<void> execPlannerOp(Map<String, dynamic> op) async {
+        final table = '${op['table']}';
+        final id = '${op['id']}';
+        final action = '${op['action']}';
+        switch (action) {
+          case 'insert':
+            final row = Map<String, dynamic>.from((op['row'] as Map?) ?? const {})..['user_id'] = uid;
+            await supabase.from(table).upsert(row, onConflict: 'id').timeout(const Duration(seconds: 6));
+            break;
+          case 'update':
+            if (op['row'] is Map) {
+              final row = Map<String, dynamic>.from(op['row'] as Map)..['user_id'] = uid;
+              await supabase.from(table).upsert(row, onConflict: 'id').timeout(const Duration(seconds: 6));
+            } else {
+              final values = Map<String, dynamic>.from((op['values'] as Map?) ?? const {});
+              await supabase.from(table).update(values).eq('id', id).eq('user_id', uid).timeout(const Duration(seconds: 6));
+            }
+            break;
+          case 'delete':
+            await supabase.from(table).delete().eq('id', id).eq('user_id', uid).timeout(const Duration(seconds: 6));
+            break;
+        }
+      }
+
       for (var i = 0; i < queue.length; i++) {
         final op = queue[i];
         final table = '${op['table']}';
         final id = '${op['id']}';
         final action = '${op['action']}';
         try {
-          if ((action == 'update' || action == 'delete') && op['baseUpdatedAt'] != null) {
-            final remote = await supabase.from(table).select().eq('id', id).eq('user_id', uid).maybeSingle();
-            if (remote == null && action == 'delete') continue;
-            final changedRemotely = remote != null && remote['updated_at'] != null && '${remote['updated_at']}' != '${op['baseUpdatedAt']}';
-            final missingRemotely = remote == null && action == 'update';
-            if (changedRemotely || missingRemotely) {
-              final sameRecord = queue.skip(i).where((pending) => pending['table'] == table && '${pending['id']}' == id).toList();
-              final latestLocalOperation = sameRecord.isEmpty ? op : sameRecord.last;
-              final localAction = '${latestLocalOperation['action']}';
-              final localValue = localAction == 'delete' ? latestLocalOperation['before'] : latestLocalOperation['row'];
-              final conflict = <String, dynamic>{
-                'table': table,
-                'id': id,
-                'local': localValue,
-                'local_action': localAction,
-                'remote': remote == null ? <String, dynamic>{} : Map<String, dynamic>.from(remote),
-                'remote_deleted': remote == null,
-                'queued_at': latestLocalOperation['queued_at'] ?? op['queued_at'],
-              };
-              conflicts.removeWhere((c) => c['table'] == table && '${c['id']}' == id);
-              conflicts.add(conflict);
-              remaining.addAll(queue.skip(i));
-              break queueLoop;
+          if (action == 'delete' && op['baseUpdatedAt'] != null) {
+            final remote = await supabase.from(table).select().eq('id', id).eq('user_id', uid).maybeSingle().timeout(const Duration(seconds: 6));
+            if (remote == null) {
+              syncedAny = true;
+              continue;
+            }
+            if (remote['updated_at'] != null && _timestampsDifferSignificantly(remote['updated_at'], op['baseUpdatedAt'])) {
+              // Still honor explicit user delete without locking the queue
             }
           }
-          switch (action) {
-            case 'insert':
-              await supabase.from(table).upsert(Map<String, dynamic>.from((op['row'] as Map?) ?? const {}), onConflict: 'id');
-              break;
-            case 'update':
-              final values = Map<String, dynamic>.from((op['values'] as Map?) ?? const {});
-              await supabase.from(table).update(values).eq('id', id).eq('user_id', uid);
-              break;
-            case 'delete':
-              await supabase.from(table).delete().eq('id', id).eq('user_id', uid);
-              break;
-          }
+          await execPlannerOp(op);
+          DayFlowConnectivity.markOnline();
+          syncedAny = true;
         } catch (e) {
+          if (DayFlowConnectivity.isJwtExpiredError(e)) {
+            final refreshed = await DayFlowConnectivity.ensureFreshSession(force: true);
+            if (refreshed) {
+              try {
+                await execPlannerOp(op);
+                DayFlowConnectivity.markOnline();
+                syncedAny = true;
+                continue;
+              } catch (_) {}
+            }
+            remaining.addAll(queue.skip(i));
+            break;
+          }
+          // Never let activity_history or permanent schema/orphan errors block user data
+          if (table == 'activity_history' || _isPermanentPlannerError(e)) {
+            debugPrint('Skipping non-retryable planner sync op ($table/$id): $e');
+            continue;
+          }
           debugPrint('Offline sync paused at $table/$id: $e');
+          DayFlowConnectivity.markOffline();
           remaining.addAll(queue.skip(i));
           break;
         }
@@ -1954,6 +2375,9 @@ class PlannerRepository {
         await _writeQueue(uid, [...remaining, ...additions]);
       });
       await _writeConflicts(uid, conflicts);
+      if (syncedAny) {
+        DayFlowConnectivity.notifySynced();
+      }
     } finally {
       _isFlushing = false;
       if (identical(_flushCompleter, completed)) _flushCompleter = null;
@@ -1961,7 +2385,36 @@ class PlannerRepository {
     }
   }
 
+  static Future<void> restoreRow(String table, Map<String, dynamic> rawRow) async {
+    final uid = _uid();
+    final row = Map<String, dynamic>.from(rawRow)..['user_id'] = uid;
+    final id = '${row['id'] ?? _newId()}';
+    row['id'] = id;
+    final cache = await _readCached(uid, table);
+    cache.removeWhere((r) => '${r['id']}' == id);
+    cache.add(row);
+    await _writeCached(uid, table, cache);
+    if (!DayFlowConnectivity.shouldSkipNetwork) {
+      try {
+        await supabase.from(table).upsert(row, onConflict: 'id').timeout(const Duration(seconds: 6));
+        return;
+      } catch (_) {}
+    }
+    await _enqueue(uid, {'action': 'insert', 'table': table, 'id': id, 'user_id': uid, 'row': row, 'queued_at': DateTime.now().toUtc().toIso8601String()});
+  }
+
   static Future<int> pendingCount() async => (await _readQueue(_uid())).length;
+
+  static Future<Set<String>> pendingIdsForTable(String table) async {
+    final uid = currentUid();
+    if (uid == null) return <String>{};
+    final queue = await _readQueue(uid);
+    return queue
+        .where((op) => op['table'] == table && op['action'] != 'delete')
+        .map((op) => '${op['id'] ?? (op['row'] as Map?)?['id'] ?? ''}')
+        .where((id) => id.isNotEmpty)
+        .toSet();
+  }
   static Future<int> conflictCount() async => (await _readConflicts(_uid())).length;
   static Future<List<Map<String, dynamic>>> conflictRows() async => _readConflicts(_uid());
 
@@ -2017,6 +2470,8 @@ class NotificationService {
   final FlutterLocalNotificationsPlugin plugin = FlutterLocalNotificationsPlugin();
   bool _initialized = false;
   bool _permissionRequested = false;
+  Future<void>? _syncInFlight;
+  bool _syncRequestedWhileRunning = false;
   final ValueNotifier<PlannerEvent?> activeAlarmNotifier = ValueNotifier<PlannerEvent?>(null);
   bool get isAlarmDialogOpen => activeAlarmNotifier.value != null;
   bool _appInForeground = true;
@@ -2109,7 +2564,7 @@ class NotificationService {
         await android.createNotificationChannel(
           const AndroidNotificationChannel(
             _preChannelId,
-            'DayFlow Pre-Task Reminders',
+            'Day Flow Pre-Task Reminders',
             description: 'Advance notifications before your tasks, deadlines, and events start',
             importance: Importance.high,
             playSound: true,
@@ -2119,7 +2574,7 @@ class NotificationService {
         await android.createNotificationChannel(
           AndroidNotificationChannel(
             _alarmChannelId,
-            'DayFlow Exact Alarms',
+            'Day Flow Exact Alarms',
             description: 'Full-priority continuous alarm alerts when a task, deadline, or event starts',
             importance: Importance.max,
             playSound: true,
@@ -2317,7 +2772,7 @@ class NotificationService {
   NotificationDetails _preReminderDetails() => const NotificationDetails(
         android: AndroidNotificationDetails(
           _preChannelId,
-          'DayFlow Pre-Task Reminders',
+          'Day Flow Pre-Task Reminders',
           channelDescription: 'Advance notifications before your tasks, deadlines, and events start',
           importance: Importance.high,
           priority: Priority.high,
@@ -2332,7 +2787,7 @@ class NotificationService {
   NotificationDetails _alarmDetails() => NotificationDetails(
         android: AndroidNotificationDetails(
           _alarmChannelId,
-          'DayFlow Exact Alarms',
+          'Day Flow Exact Alarms',
           channelDescription: 'Full-priority alarm alerts when a task, deadline, or event starts',
           importance: Importance.max,
           priority: Priority.max,
@@ -2346,7 +2801,7 @@ class NotificationService {
           ongoing: true,
           autoCancel: false,
           visibility: NotificationVisibility.public,
-          ticker: 'DayFlow Alarm',
+          ticker: 'Day Flow Alarm',
           actions: const <AndroidNotificationAction>[
             AndroidNotificationAction('snooze_10', 'Snooze 10m', showsUserInterface: true, cancelNotification: true),
             AndroidNotificationAction('dismiss_alarm', 'Dismiss', cancelNotification: true),
@@ -2493,7 +2948,7 @@ class NotificationService {
       id: 'bg_test_${when.millisecondsSinceEpoch}',
       type: 'Task',
       title: 'Background Alarm Test',
-      subject: 'DayFlow Exact Alarm',
+      subject: 'Day Flow Exact Alarm',
       when: when,
     );
     _trackedEvents.add(sample);
@@ -2508,7 +2963,7 @@ class NotificationService {
     });
     await _zonedScheduleSafe(
       id: _stableId('test:bg_alarm'),
-      title: '⏰ DayFlow Alarm: ${sample.title}',
+      title: '⏰ Day Flow Alarm: ${sample.title}',
       body: 'Background alarm fired on time! Tap to open or Snooze.',
       when: when,
       details: _alarmDetails(),
@@ -2533,7 +2988,7 @@ class NotificationService {
     await initialize();
     await _requestPermission();
     final now = DateTime.now();
-    final sample = PlannerEvent(id: 'test_alarm_${now.millisecondsSinceEpoch}', type: 'Task', title: 'Sample Scheduled Task', subject: 'DayFlow Test', when: now);
+    final sample = PlannerEvent(id: 'test_alarm_${now.millisecondsSinceEpoch}', type: 'Task', title: 'Sample Scheduled Task', subject: 'Day Flow Test', when: now);
     await plugin.show(
       _stableId('test:alarm'),
       '⏰ Task Alarm: ${sample.title}',
@@ -2597,7 +3052,25 @@ class NotificationService {
     }
   }
 
-  Future<void> syncForCurrentUser() async {
+  Future<void> syncForCurrentUser() {
+    final active = _syncInFlight;
+    if (active != null) {
+      _syncRequestedWhileRunning = true;
+      return active;
+    }
+    final next = _syncNotificationsForCurrentUser();
+    _syncInFlight = next;
+    return next.whenComplete(() {
+      if (!identical(_syncInFlight, next)) return;
+      _syncInFlight = null;
+      if (_syncRequestedWhileRunning) {
+        _syncRequestedWhileRunning = false;
+        unawaited(syncForCurrentUser());
+      }
+    });
+  }
+
+  Future<void> _syncNotificationsForCurrentUser() async {
     final uid = currentUid();
     if (uid == null || isAlarmDialogOpen || _activeRingingNotificationId != null) return;
     try {
@@ -2660,6 +3133,70 @@ class NotificationService {
           await _scheduleEvent(id: id, type: 'Exam', title: '${row['title'] ?? 'Event'}', subject: '${row['subject'] ?? ''}', when: when, remindersOn: remindersOn, alarmOnForItem: hasAlarm, preMinutes: preMinutes);
         }
       }
+      // Schedule Note Countdown alarms & 1h / 1d reminders
+      try {
+        final noteElementsMap = await NotesRepository.fetchAllElementsByBoard();
+        for (final entry in noteElementsMap.entries) {
+          for (final el in entry.value) {
+            if (el.type != NoteElementType.timer || el.data['mode'] != 'date_countdown') continue;
+            final target = DateTime.tryParse('${el.data['target_at']}')?.toLocal();
+            if (target == null || !target.isAfter(now)) continue;
+            final label = '${el.data['label'] ?? 'Countdown'}'.trim();
+            final title = label.isEmpty ? 'Countdown' : label;
+            final alarmOnEnd = el.data['alarm_on_end'] == true;
+            final notify1h = el.data['notify_1h'] == true;
+            final notify1d = el.data['notify_1d'] == true;
+            final prettyTime = DateFormat(AppPreferences.use24HourTime ? 'EEE, d MMM • HH:mm' : 'EEE, d MMM • h:mm a').format(target);
+
+            if (alarmOnEnd) {
+              final ev = PlannerEvent(id: el.id, type: 'Countdown', title: title, subject: 'Note Countdown', priority: 'high', when: target);
+              tracked.add(ev);
+              await _rememberScheduledAlarm(ev);
+              final payload = jsonEncode({'stage': 'alarm', 'type': 'Countdown', 'id': el.id, 'title': title, 'subject': 'Note Countdown', 'when': target.toIso8601String()});
+              await _zonedScheduleSafe(
+                id: _stableId('alarm:Countdown:${el.id}'),
+                title: '⏰ Countdown Ended: $title',
+                body: 'Your note countdown reached zero ($prettyTime).',
+                when: target,
+                details: _alarmDetails(),
+                preferExact: true,
+                payload: payload,
+              );
+            }
+            if (notify1h) {
+              final at1h = target.subtract(const Duration(hours: 1));
+              if (at1h.isAfter(now)) {
+                await _zonedScheduleSafe(
+                  id: _stableId('pre:Countdown:${el.id}:60'),
+                  title: '⏳ 1 hour left: $title',
+                  body: 'Ends at $prettyTime',
+                  when: at1h,
+                  details: _preReminderDetails(),
+                  preferExact: true,
+                  payload: jsonEncode({'stage': 'pre', 'type': 'Countdown', 'id': el.id, 'title': title, 'when': target.toIso8601String()}),
+                );
+              }
+            }
+            if (notify1d) {
+              final at1d = target.subtract(const Duration(days: 1));
+              if (at1d.isAfter(now)) {
+                await _zonedScheduleSafe(
+                  id: _stableId('pre:Countdown:${el.id}:1440'),
+                  title: '📅 1 day left: $title',
+                  body: 'Ends $prettyTime',
+                  when: at1d,
+                  details: _preReminderDetails(),
+                  preferExact: false,
+                  payload: jsonEncode({'stage': 'pre', 'type': 'Countdown', 'id': el.id, 'title': title, 'when': target.toIso8601String()}),
+                );
+              }
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint('Note countdown alert scheduling skipped: $e');
+      }
+
       tracked.sort((a, b) => a.when.compareTo(b.when));
       _trackedEvents = tracked;
     } catch (e) {
@@ -2681,6 +3218,7 @@ class _DashboardPageState extends State<DashboardPage> {
   List<Map<String, dynamic>> tasks = [], assignments = [], exams = [], sessions = [];
   List<NoteBoard> noteBoards = [];
   Map<String, List<NoteElement>> noteElementsByBoard = {};
+  Set<String> pendingNoteIds = {};
   String displayName = 'there';
   late DateTime calendarMonth;
   DateTime selectedDate = DateTime.now();
@@ -2696,43 +3234,34 @@ class _DashboardPageState extends State<DashboardPage> {
   Future<void> load() async {
     try {
       final uid = currentUid()!;
-      await AppPreferences.loadItemAlarms();
       final results = await Future.wait<dynamic>([
+        AppPreferences.loadItemAlarms(),
         PlannerRepository.selectRows('study_tasks', orderBy: 'scheduled_at'),
         PlannerRepository.selectRows('assignments', orderBy: 'due_at'),
         PlannerRepository.selectRows('exams', orderBy: 'starts_at'),
         PlannerRepository.selectRows('study_sessions', orderBy: 'started_at', ascending: false),
+        ProfileRepository.fetchProfile(uid),
+        NotesRepository.fetchBoards().catchError((_) => <NoteBoard>[]),
+        NotesRepository.fetchAllElementsByBoard().catchError((_) => <String, List<NoteElement>>{}),
+        NotesRepository.pendingBoardIds().catchError((_) => <String>{}),
       ]);
-      Map<String, dynamic>? profile;
-      try {
-        profile = await supabase.from('profiles').select('display_name').eq('id', uid).maybeSingle();
-      } catch (_) {
-        profile = null;
-      }
-      List<NoteBoard> loadedBoards = [];
-      Map<String, List<NoteElement>> loadedNoteEls = {};
-      try {
-        loadedBoards = await NotesRepository.fetchBoards();
-        loadedNoteEls = await NotesRepository.fetchAllElementsByBoard();
-      } catch (_) {
-        loadedBoards = [];
-        loadedNoteEls = {};
-      }
+      final profile = results[5] as Map<String, dynamic>?;
       if (!mounted) return;
       setState(() {
-        tasks = (results[0] as List).map((item) => Map<String, dynamic>.from(item as Map)).toList();
-        assignments = (results[1] as List).map((item) => Map<String, dynamic>.from(item as Map)).toList();
-        exams = (results[2] as List).map((item) => Map<String, dynamic>.from(item as Map)).toList();
-        sessions = (results[3] as List).take(30).map((item) => Map<String, dynamic>.from(item as Map)).toList();
-        noteBoards = loadedBoards.where((b) => !b.archived).toList()..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-        noteElementsByBoard = loadedNoteEls;
+        tasks = (results[1] as List).map((item) => Map<String, dynamic>.from(item as Map)).toList();
+        assignments = (results[2] as List).map((item) => Map<String, dynamic>.from(item as Map)).toList();
+        exams = (results[3] as List).map((item) => Map<String, dynamic>.from(item as Map)).toList();
+        sessions = (results[4] as List).take(30).map((item) => Map<String, dynamic>.from(item as Map)).toList();
+        noteBoards = (results[6] as List<NoteBoard>).where((b) => !b.archived).toList()..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+        noteElementsByBoard = results[7] as Map<String, List<NoteElement>>;
+        pendingNoteIds = results[8] as Set<String>;
         final fullName = (profile?['display_name'] as String?)?.trim();
         displayName = fullName == null || fullName.isEmpty ? 'there' : fullName.split(RegExp(r'\s+')).first;
         loading = false;
         error = null;
       });
     } catch (e) {
-      if (mounted) setState(() { loading = false; error = 'Could not load your overview: $e'; });
+      if (mounted) setState(() { loading = false; error = 'Could not refresh your overview right now. Tap retry to try again.'; });
     }
   }
 
@@ -3051,7 +3580,13 @@ class _DashboardPageState extends State<DashboardPage> {
                               child: Text(b.folder, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: accent, fontSize: 10.5, fontWeight: FontWeight.w800)),
                             ),
                           ),
-                          const SizedBox(width: 8),
+                          const SizedBox(width: 6),
+                          Icon(
+                            pendingNoteIds.contains(b.id) ? Icons.cloud_upload_outlined : Icons.cloud_done_outlined,
+                            size: 13.5,
+                            color: pendingNoteIds.contains(b.id) ? orange : mint.withValues(alpha: .85),
+                          ),
+                          const SizedBox(width: 5),
                           Text(DateFormat('d MMM').format(b.updatedAt), style: TextStyle(color: subtleText, fontSize: 10.5, fontWeight: FontWeight.w700)),
                         ],
                       ),
@@ -3140,7 +3675,7 @@ class _DashboardPageState extends State<DashboardPage> {
   Widget _daySummary(List<PlannerEvent> events) {
     final counts = <(String, int, Color)>[
       ('Tasks', events.where((e) => e.type == 'Task').length, accent),
-      ('Deadlines', events.where((e) => e.type == 'Assignment').length, mint),
+      ('Deadlines', events.where((e) => e.type == 'Assignment').length, dangerColor),
       ('Events', events.where((e) => e.type == 'Exam').length, orange),
     ];
     return Container(
@@ -3519,6 +4054,9 @@ class _PlannerPageState extends State<PlannerPage> {
   List<Map<String, dynamic>> tasks = [];
   List<Map<String, dynamic>> deadlines = [];
   List<Map<String, dynamic>> events = [];
+  Set<String> pendingTaskIds = {};
+  Set<String> pendingDeadlineIds = {};
+  Set<String> pendingEventIds = {};
   bool loading = true;
   bool showCompleted = false;
   bool showPostponed = false;
@@ -3529,17 +4067,22 @@ class _PlannerPageState extends State<PlannerPage> {
   Map<String, dynamic>? activeSession;
   DateTime? activeStartedAt;
   Timer? ticker;
+  Timer? _countdownTimer;
   int elapsedSeconds = 0;
 
   @override
   void initState() {
     super.initState();
     load();
+    _countdownTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted && deadlines.isNotEmpty) setState(() {});
+    });
   }
 
   @override
   void dispose() {
     ticker?.cancel();
+    _countdownTimer?.cancel();
     super.dispose();
   }
 
@@ -3556,6 +4099,9 @@ class _PlannerPageState extends State<PlannerPage> {
         PlannerRepository.selectRows('assignments', orderBy: 'due_at'),
         PlannerRepository.selectRows('exams', orderBy: 'starts_at'),
         PlannerRepository.selectRows('study_sessions', orderBy: 'started_at', ascending: false),
+        PlannerRepository.pendingIdsForTable('study_tasks'),
+        PlannerRepository.pendingIdsForTable('assignments'),
+        PlannerRepository.pendingIdsForTable('exams'),
       ]);
       if (!mounted) return;
       final openSessions = List<Map<String, dynamic>>.from(results[3])
@@ -3566,6 +4112,9 @@ class _PlannerPageState extends State<PlannerPage> {
         tasks = List<Map<String, dynamic>>.from(results[0]);
         deadlines = List<Map<String, dynamic>>.from(results[1]);
         events = List<Map<String, dynamic>>.from(results[2]);
+        pendingTaskIds = results[4] as Set<String>;
+        pendingDeadlineIds = results[5] as Set<String>;
+        pendingEventIds = results[6] as Set<String>;
         loading = false;
         loadError = null;
         activeSession = openSessions.isEmpty ? null : openSessions.first;
@@ -3742,6 +4291,7 @@ class _PlannerPageState extends State<PlannerPage> {
   }
 
   Future<void> _toggleSubtask(Map<String, dynamic> item, int index, bool value) async {
+    DayFlowFeedback.complete();
     final list = List<Map<String, dynamic>>.from(((item['subtasks'] as List?) ?? const []).map((x) => Map<String, dynamic>.from(x as Map)));
     if (index < 0 || index >= list.length) return;
     list[index]['completed'] = value;
@@ -3849,6 +4399,7 @@ class _PlannerPageState extends State<PlannerPage> {
   }
 
   Future<void> _toggleTask(Map<String, dynamic> item) async {
+    DayFlowFeedback.complete();
     try {
       final completing = item['status'] != 'completed';
       await PlannerRepository.updateRow('study_tasks', '${item['id']}', {'status': completing ? 'completed' : 'planned'});
@@ -3874,7 +4425,33 @@ class _PlannerPageState extends State<PlannerPage> {
     }
   }
 
+  Future<void> _toggleDeadlineChecklistItem(Map<String, dynamic> deadline, int itemIdx) async {
+    DayFlowFeedback.complete();
+    final raw = (deadline['attachments'] is List)
+        ? (deadline['attachments'] as List).map((e) => e is Map ? Map<String, dynamic>.from(e) : e).toList()
+        : <dynamic>[];
+    Map<String, dynamic>? meta;
+    for (final entry in raw) {
+      if (entry is Map<String, dynamic> && entry['_dayflow_meta'] == 'deadline') {
+        meta = entry;
+        break;
+      }
+    }
+    if (meta == null || meta['checklist'] is! List) return;
+    final list = (meta['checklist'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    if (itemIdx < 0 || itemIdx >= list.length) return;
+    list[itemIdx]['completed'] = !(list[itemIdx]['completed'] == true);
+    meta['checklist'] = list;
+    setState(() => deadline['attachments'] = raw);
+    try {
+      await PlannerRepository.updateRow('assignments', '${deadline['id']}', {'attachments': raw});
+    } catch (e) {
+      _msg('Could not update deadline task: $e');
+    }
+  }
+
   Future<void> _toggleDeadline(Map<String, dynamic> item) async {
+    DayFlowFeedback.complete();
     final oldStatus = '${item['status'] ?? 'pending'}';
     final isComplete = oldStatus == 'completed' || oldStatus == 'submitted';
     final nextStatus = isComplete ? 'pending' : 'completed';
@@ -3883,21 +4460,20 @@ class _PlannerPageState extends State<PlannerPage> {
       await NotificationService.instance.syncForCurrentUser();
       await load();
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(isComplete ? 'Deadline reopened.' : 'Deadline completed.'),
-            action: SnackBarAction(
-              label: 'Undo',
-              onPressed: () async {
-                try {
-                  await PlannerRepository.updateRow('assignments', '${item['id']}', {'status': oldStatus});
-                  await NotificationService.instance.syncForCurrentUser();
-                  await load();
-                } catch (e) {
-                  _msg('Undo failed: $e');
-                }
-              },
-            ),
+        showAutoDismissSnackBar(
+          context,
+          isComplete ? 'Deadline reopened.' : 'Deadline completed.',
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () async {
+              try {
+                await PlannerRepository.updateRow('assignments', '${item['id']}', {'status': oldStatus});
+                await NotificationService.instance.syncForCurrentUser();
+                await load();
+              } catch (e) {
+                _msg('Undo failed: $e');
+              }
+            },
           ),
         );
       }
@@ -3911,37 +4487,58 @@ class _PlannerPageState extends State<PlannerPage> {
       _msg('Stop the active timer before deleting this task.');
       return;
     }
+    DayFlowFeedback.confirm();
+    final id = '${item['id']}';
     final snapshot = Map<String, dynamic>.from(item);
-    try {
-      await PlannerRepository.deleteRow(table, '${item['id']}');
-      await NotificationService.instance.syncForCurrentUser();
-      await load();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('$label deleted.'),
-            action: SnackBarAction(
-              label: 'Undo',
-              onPressed: () async {
-                try {
-                  await PlannerRepository.insertRow(table, snapshot);
-                  await NotificationService.instance.syncForCurrentUser();
-                  await load();
-                } catch (e) {
-                  _msg('Could not undo deletion: $e');
-                }
-              },
-            ),
-          ),
-        );
+    // Remove optimistically from UI in 0ms!
+    setState(() {
+      if (table == 'study_tasks') {
+        tasks.removeWhere((r) => '${r['id']}' == id);
+      } else if (table == 'assignments') {
+        deadlines.removeWhere((r) => '${r['id']}' == id);
+      } else if (table == 'exams') {
+        events.removeWhere((r) => '${r['id']}' == id);
       }
-    } catch (e) {
-      _msg('Could not delete $label: $e');
+    });
+    if (mounted) {
+      showAutoDismissSnackBar(
+        context,
+        '$label deleted.',
+        action: SnackBarAction(
+          label: 'Undo',
+          onPressed: () async {
+            setState(() {
+              if (table == 'study_tasks') {
+                tasks.add(snapshot);
+              } else if (table == 'assignments') {
+                deadlines.add(snapshot);
+              } else if (table == 'exams') {
+                events.add(snapshot);
+              }
+            });
+            try {
+              await PlannerRepository.insertRow(table, snapshot);
+              unawaited(NotificationService.instance.syncForCurrentUser());
+            } catch (e) {
+              _msg('Could not undo deletion: $e');
+            }
+          },
+        ),
+      );
     }
+    // Persist delete & update alarms silently in background without blocking UI!
+    unawaited(() async {
+      try {
+        await PlannerRepository.deleteRow(table, id);
+        await NotificationService.instance.syncForCurrentUser();
+      } catch (e) {
+        debugPrint('Background delete error ($table/$id): $e');
+      }
+    }());
   }
 
   void _msg(String m) {
-    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
+    if (mounted) showAutoDismissSnackBar(context, m, duration: const Duration(milliseconds: 2500));
   }
 
   bool _sameDay(DateTime? a, DateTime b) => a != null && a.year == b.year && a.month == b.month && a.day == b.day;
@@ -3954,7 +4551,9 @@ class _PlannerPageState extends State<PlannerPage> {
       if (a['status'] != 'completed' && a['status'] != 'submitted' && _sameDay(DateTime.tryParse('${a['due_at']}')?.toLocal(), day)) return true;
     }
     for (final e in events) {
-      if (_sameDay(DateTime.tryParse('${e['starts_at']}')?.toLocal(), day)) return true;
+      final base = DateTime.tryParse('${e['starts_at']}')?.toLocal();
+      final repeat = '${extractEventMeta(e)['repeat']}';
+      if (eventOccursOnDay(base, repeat, day)) return true;
     }
     return false;
   }
@@ -3983,9 +4582,18 @@ class _PlannerPageState extends State<PlannerPage> {
     }
     if (categoryFilter == 'All' || categoryFilter == 'Events') {
       for (final e in events) {
-        final when = DateTime.tryParse('${e['starts_at']}')?.toLocal();
-        if (selectedDay != null && !_sameDay(when, selectedDay!)) continue;
-        out.add(_UnifiedPlannerItem(kind: 'Event', when: when, row: e));
+        final base = DateTime.tryParse('${e['starts_at']}')?.toLocal();
+        final repeat = '${extractEventMeta(e)['repeat']}';
+        if (selectedDay != null) {
+          if (!eventOccursOnDay(base, repeat, selectedDay!)) continue;
+          final displayWhen = base == null
+              ? selectedDay
+              : DateTime(selectedDay!.year, selectedDay!.month, selectedDay!.day, base.hour, base.minute);
+          out.add(_UnifiedPlannerItem(kind: 'Event', when: displayWhen, row: e));
+        } else {
+          final next = nextEventOccurrence(base, repeat);
+          out.add(_UnifiedPlannerItem(kind: 'Event', when: next, row: e));
+        }
       }
     }
     out.sort((a, b) {
@@ -4028,6 +4636,7 @@ class _PlannerPageState extends State<PlannerPage> {
     return Scaffold(
       backgroundColor: Colors.transparent,
       floatingActionButton: FloatingActionButton.extended(
+        heroTag: 'planner_new_item_fab',
         onPressed: _addItem,
         backgroundColor: accent,
         foregroundColor: onAccent,
@@ -4114,7 +4723,7 @@ class _PlannerPageState extends State<PlannerPage> {
                       const SizedBox(width: 8),
                       _typeTab('Tasks', activeTaskCount, accent),
                       const SizedBox(width: 8),
-                      _typeTab('Deadlines', activeDeadlineCount, mint),
+                      _typeTab('Deadlines', activeDeadlineCount, dangerColor),
                       const SizedBox(width: 8),
                       _typeTab('Events', eventCount, orange),
                     ],
@@ -4181,13 +4790,16 @@ class _PlannerPageState extends State<PlannerPage> {
                                       ],
                                     ),
                                   ),
-                                  for (final item in entry.value)
-                                    if (item.kind == 'Task')
-                                      _buildTaskCard(item.row)
-                                    else if (item.kind == 'Deadline')
-                                      _buildDeadlineCard(item.row)
-                                    else
-                                      _buildEventCard(item.row),
+                                  for (var idx = 0; idx < entry.value.length; idx++)
+                                    DayFlowEnter(
+                                      key: ValueKey<String>('${categoryFilter}_${selectedDay?.toIso8601String() ?? 'all'}_${entry.value[idx].kind}_${entry.value[idx].row['id']}'),
+                                      index: idx,
+                                      child: entry.value[idx].kind == 'Task'
+                                          ? _buildTaskCard(entry.value[idx].row)
+                                          : entry.value[idx].kind == 'Deadline'
+                                              ? _buildDeadlineCard(entry.value[idx].row)
+                                              : _buildEventCard(entry.value[idx].row),
+                                    ),
                                 ],
                               ],
                             ),
@@ -4198,9 +4810,14 @@ class _PlannerPageState extends State<PlannerPage> {
     );
   }
 
-  Widget _dateStripPill({required String label, required String sub, required bool selected, required bool hasDot, required VoidCallback onTap}) => InkWell(
-        borderRadius: BorderRadius.circular(18),
-        onTap: onTap,
+  Widget _dateStripPill({required String label, required String sub, required bool selected, required bool hasDot, required VoidCallback onTap}) => DayFlowPressable(
+        haptic: false,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: () {
+            DayFlowFeedback.tap();
+            onTap();
+          },
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
           width: 54,
@@ -4220,13 +4837,19 @@ class _PlannerPageState extends State<PlannerPage> {
             ],
           ),
         ),
+        ),
       );
 
   Widget _typeTab(String label, int count, Color color) {
     final selected = categoryFilter == label;
-    return InkWell(
-      borderRadius: BorderRadius.circular(14),
-      onTap: () => setState(() => categoryFilter = label),
+    return DayFlowPressable(
+      haptic: false,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: () {
+          DayFlowFeedback.tap();
+          setState(() => categoryFilter = label);
+        },
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 150),
         padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
@@ -4240,17 +4863,25 @@ class _PlannerPageState extends State<PlannerPage> {
           children: [
             Text(label, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: selected ? color : mutedText)),
             const SizedBox(width: 6),
-            Text('$count', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: selected ? color : subtleText)),
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 160),
+              child: Text('$count', key: ValueKey<int>(count), style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: selected ? color : subtleText)),
+            ),
           ],
         ),
+      ),
       ),
     );
   }
 
   Widget _miniToggle(String label, bool active, ValueChanged<bool> onChanged) => InkWell(
         borderRadius: BorderRadius.circular(999),
-        onTap: () => onChanged(!active),
-        child: Container(
+        onTap: () {
+          DayFlowFeedback.tap();
+          onChanged(!active);
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
           decoration: BoxDecoration(
             color: active ? accent.withValues(alpha: .16) : panel2.withValues(alpha: .6),
@@ -4258,6 +4889,18 @@ class _PlannerPageState extends State<PlannerPage> {
             border: Border.all(color: active ? accent.withValues(alpha: .45) : outlineColor),
           ),
           child: Text(label, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: active ? accent : subtleText)),
+        ),
+      );
+
+  Widget _syncIcon(bool isLocalOnly) => Padding(
+        padding: const EdgeInsets.only(right: 2),
+        child: Tooltip(
+          message: isLocalOnly ? 'Saved on device — waiting to sync' : 'Synced to cloud',
+          child: Icon(
+            isLocalOnly ? Icons.cloud_upload_outlined : Icons.cloud_done_outlined,
+            size: 15,
+            color: isLocalOnly ? orange : mint.withValues(alpha: .82),
+          ),
         ),
       );
 
@@ -4349,6 +4992,7 @@ class _PlannerPageState extends State<PlannerPage> {
                       onPressed: activeSession != null ? null : () => startTask(t),
                       icon: Icon(Icons.play_arrow_rounded, color: accent, size: 20),
                     ),
+                  _syncIcon(pendingTaskIds.contains('${t['id']}')),
                   IconButton(
                     tooltip: 'Task options',
                     visualDensity: VisualDensity.compact,
@@ -4404,79 +5048,275 @@ class _PlannerPageState extends State<PlannerPage> {
     final priority = '${a['priority'] ?? 'medium'}';
     final pColor = priorityColor(priority);
     final due = DateTime.tryParse('${a['due_at']}')?.toLocal();
+    final prog = computeDeadlineProgress(a, tasks);
+    final red = dangerColor;
+    final pct = (prog.progress * 100).round();
+
     return Card(
-      margin: const EdgeInsets.only(bottom: 9),
+      margin: const EdgeInsets.only(bottom: 10),
+      color: done ? null : red.withValues(alpha: .06),
       child: InkWell(
         borderRadius: BorderRadius.circular(22),
         onTap: () => _editDeadline(a),
         child: Container(
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(22),
-            border: Border(left: BorderSide(color: done ? subtleText.withValues(alpha: .35) : mint, width: 4)),
+            border: Border.all(color: done ? outlineColor : red.withValues(alpha: .28)),
           ),
-          padding: const EdgeInsets.fromLTRB(10, 10, 8, 10),
-          child: Row(
-            children: [
-              Checkbox(
-                value: done,
-                shape: const CircleBorder(),
-                onChanged: (_) => _toggleDeadline(a),
-                activeColor: mint,
-              ),
-              Expanded(
-                child: Column(
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(21),
+              border: Border(left: BorderSide(color: done ? subtleText.withValues(alpha: .35) : red, width: 4.5)),
+            ),
+            padding: const EdgeInsets.fromLTRB(10, 11, 8, 11),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      '${a['title']}',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15, decoration: done ? TextDecoration.lineThrough : null, color: done ? subtleText : foreground),
+                    Checkbox(
+                      value: done,
+                      shape: const CircleBorder(),
+                      onChanged: (_) => _toggleDeadline(a),
+                      activeColor: red,
                     ),
-                    const SizedBox(height: 4),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${a['title']}',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontWeight: FontWeight.w900,
+                              fontSize: 15.5,
+                              decoration: done ? TextDecoration.lineThrough : null,
+                              color: done ? subtleText : foreground,
+                            ),
+                          ),
+                          const SizedBox(height: 5),
+                          Wrap(
+                            spacing: 7,
+                            runSpacing: 5,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                                decoration: BoxDecoration(
+                                  color: red.withValues(alpha: .15),
+                                  borderRadius: BorderRadius.circular(7),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.flag_rounded, size: 12, color: red),
+                                    const SizedBox(width: 4),
+                                    Text('Deadline', style: TextStyle(color: red, fontSize: 11, fontWeight: FontWeight.w900)),
+                                  ],
+                                ),
+                              ),
+                              if (due != null && !done)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+                                  decoration: BoxDecoration(
+                                    color: red.withValues(alpha: .18),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(color: red.withValues(alpha: .35)),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.hourglass_bottom_rounded, size: 12, color: red),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        deadlineCountdownLabel(due),
+                                        style: TextStyle(
+                                          color: red,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w900,
+                                          fontFeatures: const [FontFeature.tabularFigures()],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              if (due != null)
+                                Text(
+                                  'Due ${DateFormat('d MMM').format(due)}, ${timeOnlyLabel(due)}',
+                                  style: TextStyle(color: foreground.withValues(alpha: .78), fontSize: 11.5, fontWeight: FontWeight.w700),
+                                ),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(width: 7, height: 7, decoration: BoxDecoration(color: pColor, shape: BoxShape.circle)),
+                                  const SizedBox(width: 4),
+                                  Text(priority[0].toUpperCase() + priority.substring(1), style: TextStyle(color: pColor, fontSize: 11, fontWeight: FontWeight.w700)),
+                                ],
+                              ),
+                              if ((a['subject'] ?? '').toString().isNotEmpty)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                  decoration: BoxDecoration(color: panel2, borderRadius: BorderRadius.circular(6)),
+                                  child: Text('${a['subject']}', style: TextStyle(color: mutedText, fontSize: 11, fontWeight: FontWeight.w700)),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    _syncIcon(pendingDeadlineIds.contains('${a['id']}')),
+                    IconButton(
+                      tooltip: 'Deadline options',
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(Icons.more_horiz_rounded, size: 20, color: subtleText),
+                      onPressed: () => showDayFlowItemActionsSheet(
+                        context,
+                        title: '${a['title'] ?? 'Deadline'}',
+                        subtitle: 'Deadline',
+                        accentColor: red,
+                        icon: Icons.flag_rounded,
+                        actions: [
+                          DayFlowSheetAction(icon: Icons.edit_outlined, label: 'Edit & manage tasks', subtitle: 'Update due time, assigned tasks, or alarm', color: red, onTap: () => _editDeadline(a)),
+                        ],
+                        onDelete: () => _removeItem('assignments', 'Deadline', a),
+                      ),
+                    ),
+                  ],
+                ),
+                // Progress tracking & assigned tasks section
+                if (prog.total > 0) ...[
+                  const SizedBox(height: 10),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 0, 10, 2),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('Deadline', style: TextStyle(color: mint, fontSize: 11.5, fontWeight: FontWeight.w800)),
-                        if (due != null) Text('Due ${timeOnlyLabel(due)}', style: TextStyle(color: foreground.withValues(alpha: .82), fontSize: 12, fontWeight: FontWeight.w700)),
                         Row(
-                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            Container(width: 7, height: 7, decoration: BoxDecoration(color: pColor, shape: BoxShape.circle)),
-                            const SizedBox(width: 4),
-                            Text(priority[0].toUpperCase() + priority.substring(1), style: TextStyle(color: pColor, fontSize: 11.5, fontWeight: FontWeight.w700)),
+                            Text(
+                              'Progress',
+                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: mutedText),
+                            ),
+                            const Spacer(),
+                            Text(
+                              '${prog.completed}/${prog.total} tasks • $pct%',
+                              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900, color: red),
+                            ),
                           ],
                         ),
-                        if ((a['subject'] ?? '').toString().isNotEmpty)
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                            decoration: BoxDecoration(color: panel2, borderRadius: BorderRadius.circular(6)),
-                            child: Text('${a['subject']}', style: TextStyle(color: mutedText, fontSize: 11, fontWeight: FontWeight.w700)),
+                        const SizedBox(height: 5),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(999),
+                          child: TweenAnimationBuilder<double>(
+                            tween: Tween<double>(end: prog.progress),
+                            duration: const Duration(milliseconds: 320),
+                            curve: Curves.easeOutCubic,
+                            builder: (_, val, __) => LinearProgressIndicator(
+                              value: val,
+                              minHeight: 7,
+                              backgroundColor: red.withValues(alpha: .15),
+                              valueColor: AlwaysStoppedAnimation<Color>(val >= 0.999 ? mint : red),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        for (final t in prog.linkedTasks.take(3))
+                          InkWell(
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: () => _toggleTask(t),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 3),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    t['status'] == 'completed' ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
+                                    size: 16,
+                                    color: t['status'] == 'completed' ? mint : red.withValues(alpha: .75),
+                                  ),
+                                  const SizedBox(width: 7),
+                                  Expanded(
+                                    child: Text(
+                                      '${t['title']}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
+                                        decoration: t['status'] == 'completed' ? TextDecoration.lineThrough : null,
+                                        color: t['status'] == 'completed' ? subtleText : foreground,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        for (var ci = 0; ci < prog.checklist.length && (prog.linkedTasks.length + ci) < 4; ci++)
+                          InkWell(
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: () => _toggleDeadlineChecklistItem(a, ci),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 3),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    prog.checklist[ci]['completed'] == true ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
+                                    size: 16,
+                                    color: prog.checklist[ci]['completed'] == true ? mint : red.withValues(alpha: .75),
+                                  ),
+                                  const SizedBox(width: 7),
+                                  Expanded(
+                                    child: Text(
+                                      '${prog.checklist[ci]['text']}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
+                                        decoration: prog.checklist[ci]['completed'] == true ? TextDecoration.lineThrough : null,
+                                        color: prog.checklist[ci]['completed'] == true ? subtleText : foreground,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        if (prog.total > 4)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 3),
+                            child: Text(
+                              '+${prog.total - 4} more tasks — tap to view all',
+                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: red.withValues(alpha: .85)),
+                            ),
                           ),
                       ],
                     ),
-                  ],
-                ),
-              ),
-              IconButton(
-                tooltip: 'Deadline options',
-                visualDensity: VisualDensity.compact,
-                icon: Icon(Icons.more_horiz_rounded, size: 20, color: subtleText),
-                onPressed: () => showDayFlowItemActionsSheet(
-                  context,
-                  title: '${a['title'] ?? 'Deadline'}',
-                  subtitle: 'Deadline',
-                  accentColor: mint,
-                  icon: Icons.flag_rounded,
-                  actions: [
-                    DayFlowSheetAction(icon: Icons.edit_outlined, label: 'Edit deadline', subtitle: 'Update due date, alarm, or details', color: mint, onTap: () => _editDeadline(a)),
-                  ],
-                  onDelete: () => _removeItem('assignments', 'Deadline', a),
-                ),
-              ),
-            ],
+                  ),
+                ] else if (!done) ...[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(48, 2, 10, 2),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => _editDeadline(a),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.add_task_rounded, size: 14, color: red.withValues(alpha: .85)),
+                          const SizedBox(width: 5),
+                          Text(
+                            'Add to-do items to track progress',
+                            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: red.withValues(alpha: .85)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
         ),
       ),
@@ -4484,7 +5324,12 @@ class _PlannerPageState extends State<PlannerPage> {
   }
 
   Widget _buildEventCard(Map<String, dynamic> e) {
-    final date = DateTime.tryParse('${e['starts_at']}')?.toLocal();
+    final baseDate = DateTime.tryParse('${e['starts_at']}')?.toLocal();
+    final meta = extractEventMeta(e);
+    final repeat = '${meta['repeat']}';
+    final displayDate = nextEventOccurrence(baseDate, repeat);
+    final typeLabel = eventTypeDisplayLabel(e);
+    final typeIcon = eventTypeIcon(e);
     return Card(
       margin: const EdgeInsets.only(bottom: 9),
       child: InkWell(
@@ -4502,7 +5347,7 @@ class _PlannerPageState extends State<PlannerPage> {
                 width: 40,
                 height: 40,
                 decoration: BoxDecoration(color: orange.withValues(alpha: .14), borderRadius: BorderRadius.circular(13)),
-                child: Icon(Icons.event_rounded, color: orange, size: 20),
+                child: Icon(typeIcon, color: orange, size: 20),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -4512,12 +5357,30 @@ class _PlannerPageState extends State<PlannerPage> {
                     Text('${e['title']}', maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
                     const SizedBox(height: 4),
                     Wrap(
-                      spacing: 8,
+                      spacing: 7,
                       runSpacing: 4,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        Text('Event', style: TextStyle(color: orange, fontSize: 11.5, fontWeight: FontWeight.w800)),
-                        if (date != null) Text(timeOnlyLabel(date), style: TextStyle(color: foreground.withValues(alpha: .82), fontSize: 12, fontWeight: FontWeight.w700)),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(color: orange.withValues(alpha: .14), borderRadius: BorderRadius.circular(7)),
+                          child: Text(typeLabel, style: TextStyle(color: orange, fontSize: 11, fontWeight: FontWeight.w800)),
+                        ),
+                        if (repeat != 'none')
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(color: accent.withValues(alpha: .13), borderRadius: BorderRadius.circular(7)),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.repeat_rounded, size: 11.5, color: accent),
+                                const SizedBox(width: 3),
+                                Text(eventRepeatLabel(repeat), style: TextStyle(color: accent, fontSize: 10.5, fontWeight: FontWeight.w800)),
+                              ],
+                            ),
+                          ),
+                        if (displayDate != null)
+                          Text(timeOnlyLabel(displayDate), style: TextStyle(color: foreground.withValues(alpha: .82), fontSize: 12, fontWeight: FontWeight.w700)),
                         if ((e['subject'] ?? '').toString().isNotEmpty)
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
@@ -4529,12 +5392,14 @@ class _PlannerPageState extends State<PlannerPage> {
                   ],
                 ),
               ),
-              if (date != null && date.isAfter(DateTime.now()))
+              if (displayDate != null && displayDate.isAfter(DateTime.now()))
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                   decoration: BoxDecoration(color: orange.withValues(alpha: .14), borderRadius: BorderRadius.circular(999)),
-                  child: Text(relativeCountdownLabel(date), style: TextStyle(color: orange, fontSize: 11, fontWeight: FontWeight.w800)),
+                  child: Text(relativeCountdownLabel(displayDate), style: TextStyle(color: orange, fontSize: 11, fontWeight: FontWeight.w800)),
                 ),
+              const SizedBox(width: 6),
+              _syncIcon(pendingEventIds.contains('${e['id']}')),
               IconButton(
                 tooltip: 'Event options',
                 visualDensity: VisualDensity.compact,
@@ -4542,11 +5407,11 @@ class _PlannerPageState extends State<PlannerPage> {
                 onPressed: () => showDayFlowItemActionsSheet(
                   context,
                   title: '${e['title'] ?? 'Event'}',
-                  subtitle: 'Event',
+                  subtitle: typeLabel,
                   accentColor: orange,
-                  icon: Icons.event_rounded,
+                  icon: typeIcon,
                   actions: [
-                    DayFlowSheetAction(icon: Icons.edit_outlined, label: 'Edit event', subtitle: 'Update start time, alarm, or details', color: orange, onTap: () => _editEvent(e)),
+                    DayFlowSheetAction(icon: Icons.edit_outlined, label: 'Edit event', subtitle: 'Update type, repeat, time, or alarm', color: orange, onTap: () => _editEvent(e)),
                   ],
                   onDelete: () => _removeItem('exams', 'Event', e),
                 ),
@@ -4557,6 +5422,158 @@ class _PlannerPageState extends State<PlannerPage> {
       ),
     );
   }
+}
+
+Map<String, dynamic> extractEventMeta(Map<String, dynamic> row) {
+  final raw = row['attachments'];
+  if (raw is List) {
+    for (final item in raw) {
+      if (item is Map && item['_dayflow_meta'] == 'event') {
+        final type = '${item['eventType'] ?? 'custom'}';
+        final repeat = '${item['repeat'] ?? 'none'}';
+        return {
+          'eventType': const ['birthday', 'anniversary', 'custom'].contains(type) ? type : 'custom',
+          'customEventType': '${item['customEventType'] ?? ''}'.trim(),
+          'repeat': const ['none', 'weekly', 'monthly', 'yearly'].contains(repeat) ? repeat : 'none',
+        };
+      }
+    }
+  }
+  return {'eventType': 'custom', 'customEventType': '', 'repeat': 'none'};
+}
+
+String eventTypeDisplayLabel(Map<String, dynamic> row) {
+  final meta = extractEventMeta(row);
+  final type = '${meta['eventType']}';
+  if (type == 'birthday') return 'Birthday';
+  if (type == 'anniversary') return 'Anniversary';
+  final custom = '${meta['customEventType']}'.trim();
+  return custom.isNotEmpty ? custom : 'Event';
+}
+
+IconData eventTypeIcon(Map<String, dynamic> row) {
+  final meta = extractEventMeta(row);
+  final type = '${meta['eventType']}';
+  if (type == 'birthday') return Icons.cake_rounded;
+  if (type == 'anniversary') return Icons.favorite_rounded;
+  return Icons.event_rounded;
+}
+
+String eventRepeatLabel(String repeat) => switch (repeat) {
+      'weekly' => 'Every week',
+      'monthly' => 'Every month',
+      'yearly' => 'Every year',
+      _ => 'Once',
+    };
+
+DateTime? nextEventOccurrence(DateTime? base, String repeat) {
+  if (base == null || repeat == 'none') return base;
+  final now = DateTime.now();
+  final todayStart = DateTime(now.year, now.month, now.day);
+  var d = base;
+  var guard = 0;
+  while (d.isBefore(todayStart) && guard < 600) {
+    guard++;
+    if (repeat == 'weekly') {
+      d = DateTime(d.year, d.month, d.day + 7, d.hour, d.minute);
+    } else if (repeat == 'monthly') {
+      final nextMonth = d.month == 12 ? DateTime(d.year + 1, 1, 1) : DateTime(d.year, d.month + 1, 1);
+      final lastDay = DateTime(nextMonth.year, nextMonth.month + 1, 0).day;
+      d = DateTime(nextMonth.year, nextMonth.month, base.day > lastDay ? lastDay : base.day, d.hour, d.minute);
+    } else if (repeat == 'yearly') {
+      final targetYear = d.year + 1;
+      final lastDay = DateTime(targetYear, base.month + 1, 0).day;
+      d = DateTime(targetYear, base.month, base.day > lastDay ? lastDay : base.day, d.hour, d.minute);
+    } else {
+      break;
+    }
+  }
+  return d;
+}
+
+bool eventOccursOnDay(DateTime? base, String repeat, DateTime day) {
+  if (base == null) return false;
+  if (base.year == day.year && base.month == day.month && base.day == day.day) return true;
+  if (repeat == 'none') return false;
+  final baseDay = DateTime(base.year, base.month, base.day);
+  final targetDay = DateTime(day.year, day.month, day.day);
+  if (targetDay.isBefore(baseDay)) return false;
+  if (repeat == 'weekly') return targetDay.weekday == baseDay.weekday;
+  if (repeat == 'monthly') {
+    final lastDay = DateTime(day.year, day.month + 1, 0).day;
+    final expectedDay = base.day > lastDay ? lastDay : base.day;
+    return day.day == expectedDay;
+  }
+  if (repeat == 'yearly') {
+    final lastDay = DateTime(day.year, base.month + 1, 0).day;
+    final expectedDay = base.day > lastDay ? lastDay : base.day;
+    return day.month == base.month && day.day == expectedDay;
+  }
+  return false;
+}
+
+Map<String, dynamic> extractDeadlineMeta(Map<String, dynamic> row) {
+  final raw = row['attachments'];
+  if (raw is List) {
+    for (final item in raw) {
+      if (item is Map && item['_dayflow_meta'] == 'deadline') {
+        final ids = (item['linkedTaskIds'] is List)
+            ? (item['linkedTaskIds'] as List).map((e) => '$e').where((e) => e.isNotEmpty).toList()
+            : <String>[];
+        final list = <Map<String, dynamic>>[];
+        if (item['checklist'] is List) {
+          for (final c in item['checklist'] as List) {
+            if (c is Map && '${c['text'] ?? ''}'.trim().isNotEmpty) {
+              list.add({'text': '${c['text']}'.trim(), 'completed': c['completed'] == true});
+            }
+          }
+        }
+        return {'linkedTaskIds': ids, 'checklist': list};
+      }
+    }
+  }
+  return {'linkedTaskIds': <String>[], 'checklist': <Map<String, dynamic>>[]};
+}
+
+String deadlineCountdownLabel(DateTime due) {
+  final now = DateTime.now();
+  final diff = due.difference(now);
+  if (!diff.isNegative) {
+    final d = diff.inDays;
+    final h = diff.inHours % 24;
+    final m = diff.inMinutes % 60;
+    if (d > 0) return '${d}d ${h}h ${m}m left';
+    if (h > 0) return '${h}h ${m}m left';
+    if (m > 0) return '${m}m left';
+    return '< 1m left';
+  }
+  final past = now.difference(due);
+  final d = past.inDays;
+  final h = past.inHours % 24;
+  final m = past.inMinutes % 60;
+  if (d > 0) return 'Overdue ${d}d ${h}h';
+  if (h > 0) return 'Overdue ${h}h ${m}m';
+  return 'Overdue ${m > 0 ? m : 1}m';
+}
+
+({int completed, int total, double progress, List<Map<String, dynamic>> linkedTasks, List<Map<String, dynamic>> checklist}) computeDeadlineProgress(
+  Map<String, dynamic> deadline,
+  List<Map<String, dynamic>> allTasks,
+) {
+  final meta = extractDeadlineMeta(deadline);
+  final linkedIds = List<String>.from(meta['linkedTaskIds'] as List);
+  final checklist = List<Map<String, dynamic>>.from(meta['checklist'] as List);
+  final linkedTasks = allTasks.where((t) => linkedIds.contains('${t['id']}')).toList();
+  var completed = 0;
+  for (final t in linkedTasks) {
+    if (t['status'] == 'completed') completed++;
+  }
+  for (final c in checklist) {
+    if (c['completed'] == true) completed++;
+  }
+  final total = linkedTasks.length + checklist.length;
+  final progress = total == 0 ? 0.0 : (completed / total).clamp(0.0, 1.0);
+  return (completed: completed, total: total, progress: progress, linkedTasks: linkedTasks, checklist: checklist);
 }
 
 class _UnifiedPlannerItem {
@@ -4608,7 +5625,7 @@ class _ProfilePageState extends State<ProfilePage> {
       final uid = currentUid()!;
       email = supabase.auth.currentUser?.email ?? '';
       final results = await Future.wait<dynamic>([
-        supabase.from('profiles').select().eq('id', uid).maybeSingle(),
+        ProfileRepository.fetchProfile(uid),
         PlannerRepository.selectRows('study_tasks'),
         PlannerRepository.selectRows('study_sessions'),
       ]);
@@ -4654,7 +5671,7 @@ class _ProfilePageState extends State<ProfilePage> {
       error = '';
     });
     try {
-      await supabase.from('profiles').upsert({
+      final synced = await ProfileRepository.saveProfile(currentUid()!, {
         'id': currentUid(),
         'display_name': name.text.trim(),
         'username': username.text.trim().isEmpty ? null : username.text.trim().toLowerCase(),
@@ -4668,7 +5685,9 @@ class _ProfilePageState extends State<ProfilePage> {
         'updated_at': DateTime.now().toUtc().toIso8601String(),
       });
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Profile updated.')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(synced ? 'Profile updated.' : 'Profile saved offline — will sync when online.')),
+        );
       }
       return true;
     } catch (e) {
@@ -4686,6 +5705,7 @@ class _ProfilePageState extends State<ProfilePage> {
 
     await showModalBottomSheet<void>(
       context: context,
+      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
@@ -4989,7 +6009,7 @@ class _ProfilePageState extends State<ProfilePage> {
       icon: Icons.logout_rounded,
       title: 'Log out?',
       subtitle: 'Sign out of this device',
-      message: 'Your saved planner items, focus history, and notes will stay safely in your account.',
+      message: 'Your saved data stays safely in your account.',
       confirmLabel: 'Log out',
       destructive: true,
     );
@@ -5296,6 +6316,7 @@ class NotificationsPage extends StatefulWidget {
 
 class _NotificationsPageState extends State<NotificationsPage> {
   bool loading = true;
+  bool _loadInProgress = false;
   String? error;
   List<PlannerEvent> events = [];
   Set<String> reviewed = {};
@@ -5312,41 +6333,50 @@ class _NotificationsPageState extends State<NotificationsPage> {
   }
 
   Future<void> load() async {
-    setState(() {
-      loading = true;
-      error = null;
-    });
+    if (_loadInProgress) return;
+    _loadInProgress = true;
+    if (mounted) {
+      setState(() {
+        if (events.isEmpty) loading = true;
+        error = null;
+      });
+    }
     try {
-      await AppPreferences.loadItemAlarms();
-      reviewed = await AppPreferences.reviewedReminders();
-      remindersEnabled = await AppPreferences.remindersEnabled();
-      alarmEnabled = await AppPreferences.alarmEnabled();
-      preMinutes = (await AppPreferences.preReminderMinutes()).toSet();
-      notificationsAllowed = await NotificationService.instance.areNotificationsEnabled();
-      exactAlarmsAllowed = await NotificationService.instance.canScheduleExactAlarms();
-      await NotificationService.instance.syncForCurrentUser();
       final results = await Future.wait<dynamic>([
+        AppPreferences.loadItemAlarms(),
+        AppPreferences.reviewedReminders(),
+        AppPreferences.remindersEnabled(),
+        AppPreferences.alarmEnabled(),
+        AppPreferences.preReminderMinutes(),
+        NotificationService.instance.areNotificationsEnabled(),
+        NotificationService.instance.canScheduleExactAlarms(),
         PlannerRepository.selectRows('study_tasks'),
         PlannerRepository.selectRows('assignments'),
         PlannerRepository.selectRows('exams'),
       ]);
+      reviewed = results[1] as Set<String>;
+      remindersEnabled = results[2] as bool;
+      alarmEnabled = results[3] as bool;
+      preMinutes = (results[4] as List<int>).toSet();
+      notificationsAllowed = results[5] as bool;
+      exactAlarmsAllowed = results[6] as bool;
       final now = DateTime.now();
       final list = <PlannerEvent>[];
-      for (final raw in results[0] as List) {
+      for (final raw in results[7] as List) {
         final r = Map<String, dynamic>.from(raw as Map);
         final d = DateTime.tryParse('${r['scheduled_at']}')?.toLocal();
         if (d != null && d.isAfter(now) && r['status'] != 'completed' && r['status'] != 'skipped' && r['status'] != 'postponed') {
           list.add(PlannerEvent(type: 'Task', title: '${r['title'] ?? 'Task'}', when: d, priority: '${r['priority'] ?? 'medium'}', subject: '${r['subject'] ?? ''}', id: '${r['id']}'));
         }
       }
-      for (final raw in results[1] as List) {
+      for (final raw in results[8] as List) {
         final r = Map<String, dynamic>.from(raw as Map);
         final d = DateTime.tryParse('${r['due_at']}')?.toLocal();
         if (d != null && d.isAfter(now) && r['status'] != 'completed' && r['status'] != 'submitted') {
           list.add(PlannerEvent(type: 'Assignment', title: '${r['title'] ?? 'Deadline'}', when: d, priority: '${r['priority'] ?? 'medium'}', subject: '${r['subject'] ?? ''}', id: '${r['id']}'));
         }
       }
-      for (final raw in results[2] as List) {
+      for (final raw in results[9] as List) {
         final r = Map<String, dynamic>.from(raw as Map);
         final d = DateTime.tryParse('${r['starts_at']}')?.toLocal();
         if (d != null && d.isAfter(now)) {
@@ -5354,9 +6384,15 @@ class _NotificationsPageState extends State<NotificationsPage> {
         }
       }
       list.sort((a, b) => a.when.compareTo(b.when));
-      if (mounted) setState(() { events = list; loading = false; });
+      if (!mounted) return;
+      setState(() { events = list; loading = false; });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(NotificationService.instance.syncForCurrentUser());
+      });
     } catch (e) {
       if (mounted) setState(() { error = 'Could not load alerts: $e'; loading = false; });
+    } finally {
+      _loadInProgress = false;
     }
   }
 
@@ -5366,7 +6402,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
           title: const Text('Alerts & Alarms'),
           actions: [IconButton(onPressed: load, tooltip: 'Refresh schedule', icon: const Icon(Icons.refresh_rounded))],
         ),
-        body: loading
+        body: loading && events.isEmpty
             ? const Center(child: CircularProgressIndicator())
             : RefreshIndicator(
                 onRefresh: load,
@@ -5504,8 +6540,8 @@ class _NotificationsPageState extends State<NotificationsPage> {
                               title: const Text('Pre-task notifications', style: TextStyle(fontWeight: FontWeight.w800)),
                               subtitle: Text('Heads-up notification before scheduled time', style: TextStyle(color: mutedText, fontSize: 12.5)),
                               onChanged: (v) async {
-                                await AppPreferences.setRemindersEnabled(v);
                                 if (mounted) setState(() => remindersEnabled = v);
+                                await AppPreferences.setRemindersEnabled(v);
                                 await NotificationService.instance.syncForCurrentUser();
                               },
                             ),
@@ -5544,8 +6580,8 @@ class _NotificationsPageState extends State<NotificationsPage> {
                               title: const Text('Exact-time alarm pop', style: TextStyle(fontWeight: FontWeight.w800)),
                               subtitle: Text('Rings & pops at the exact scheduled time even when closed', style: TextStyle(color: mutedText, fontSize: 12.5)),
                               onChanged: (v) async {
-                                await AppPreferences.setAlarmEnabled(v);
                                 if (mounted) setState(() => alarmEnabled = v);
+                                await AppPreferences.setAlarmEnabled(v);
                                 await NotificationService.instance.syncForCurrentUser();
                               },
                             ),
@@ -5667,24 +6703,17 @@ class _InsightsPageState extends State<InsightsPage> {
         PlannerRepository.selectRows('study_tasks'),
         PlannerRepository.selectRows('assignments'),
         PlannerRepository.selectRows('exams'),
+        NotesRepository.fetchBoards().catchError((_) => <NoteBoard>[]),
+        NotesRepository.fetchAllElementsByBoard().catchError((_) => <String, List<NoteElement>>{}),
       ]);
-      List<NoteBoard> loadedBoards = [];
-      Map<String, List<NoteElement>> loadedNoteEls = {};
-      try {
-        loadedBoards = await NotesRepository.fetchBoards();
-        loadedNoteEls = await NotesRepository.fetchAllElementsByBoard();
-      } catch (_) {
-        loadedBoards = [];
-        loadedNoteEls = {};
-      }
       if (mounted) {
         setState(() {
           sessions = List<Map<String, dynamic>>.from(r[0]);
           tasks = List<Map<String, dynamic>>.from(r[1]);
           assignments = List<Map<String, dynamic>>.from(r[2]);
           exams = List<Map<String, dynamic>>.from(r[3]);
-          noteBoards = loadedBoards;
-          noteElementsByBoard = loadedNoteEls;
+          noteBoards = r[4] as List<NoteBoard>;
+          noteElementsByBoard = r[5] as Map<String, List<NoteElement>>;
           loading = false;
           error = null;
         });
@@ -5731,22 +6760,19 @@ class _InsightsPageState extends State<InsightsPage> {
     final completion = tasks.isEmpty ? 0.0 : completedTasks / tasks.length;
     final avgSeconds = filtered.isEmpty ? 0 : totalSeconds ~/ filtered.length;
     final longest = filtered.fold<int>(0, (a, b) => seconds(b) > a ? seconds(b) : a);
-    final studyDays = filtered
-        .map((s) {
-          final d = DateTime.tryParse('${s['started_at']}')?.toLocal();
-          return d == null ? '' : DateFormat('yyyy-MM-dd').format(d);
-        })
-        .where((d) => d.isNotEmpty)
-        .toSet()
-        .length;
+    final dailySecondsByDate = <DateTime, int>{};
+    for (final session in filtered) {
+      final startedAt = DateTime.tryParse('${session['started_at']}')?.toLocal();
+      if (startedAt == null) continue;
+      final date = DateTime(startedAt.year, startedAt.month, startedAt.day);
+      dailySecondsByDate.update(date, (total) => total + seconds(session), ifAbsent: () => seconds(session));
+    }
+    final studyDays = dailySecondsByDate.length;
     final chartDays = chartView == 'Month' ? 30 : 7;
     final chartEnd = selectedRange?.end ?? DateTime.now();
     final daily = List<int>.generate(chartDays, (i) {
       final d = DateTime(chartEnd.year, chartEnd.month, chartEnd.day).subtract(Duration(days: chartDays - 1 - i));
-      return filtered.where((s) {
-        final x = DateTime.tryParse('${s['started_at']}')?.toLocal();
-        return x != null && x.year == d.year && x.month == d.month && x.day == d.day;
-      }).fold<int>(0, (a, b) => a + seconds(b));
+      return dailySecondsByDate[d] ?? 0;
     });
     final tasksById = {for (final t in tasks) '${t['id']}': t};
     final subjectSeconds = <String, int>{};
@@ -6194,7 +7220,7 @@ class FocusTimerPage extends StatefulWidget {
 class _FocusTimerPageState extends State<FocusTimerPage> {
   Timer? ticker;
   int elapsed = 0, targetMinutes = 25, accumulatedSeconds = 0;
-  bool running = false, saving = false, loading = true, targetPromptShown = false;
+  bool running = false, saving = false, loading = false, targetPromptShown = false;
   bool customDurationMode = false;
   bool onBreak = false;
   DateTime? startedAt, segmentStartedAt, breakEndsAt;
@@ -6225,19 +7251,47 @@ class _FocusTimerPageState extends State<FocusTimerPage> {
 
   Future<void> _restore() async {
     try {
+      // 1. Restore local focus state immediately (~1ms) so Focus tab never waits on network!
+      var state = await AppPreferences.readFocusState();
+      if (state != null && currentUid() != null && mounted) {
+        setState(() {
+          selectedSubject = '${state!['subject'] ?? 'General'}';
+          onBreak = state['onBreak'] == true;
+          breakEndsAt = DateTime.tryParse('${state['breakEndsAt']}')?.toLocal();
+          sessionId = state['sessionId']?.toString();
+          final restoredTarget = ((state['targetMinutes'] as num?)?.toInt() ?? 25).clamp(1, 240).toInt();
+          targetMinutes = restoredTarget;
+          customDurationMode = !presetMinutes.contains(targetMinutes);
+          customMinCtrl.text = '$targetMinutes';
+          accumulatedSeconds = (state['accumulatedSeconds'] as num?)?.toInt() ?? 0;
+          startedAt = DateTime.tryParse('${state['startedAt']}')?.toLocal();
+          segmentStartedAt = DateTime.tryParse('${state['segmentStartedAt']}')?.toLocal();
+          running = state['running'] == true && segmentStartedAt != null;
+          notes.text = '${state['notes'] ?? ''}';
+          elapsed = accumulatedSeconds + (running ? DateTime.now().difference(segmentStartedAt!).inSeconds.clamp(0, 86400000).toInt() : 0);
+        });
+        if (running) _startTicker();
+      }
+      // 2. Load subjects silently in background
       if (currentUid() != null) {
         try {
           final subjects = await PlannerRepository.selectRows('subjects', orderBy: 'name');
           availableSubjects = subjects.map((s) => '${s['name']}').where((s) => s.isNotEmpty).toList();
+          if (mounted) setState(() {});
         } catch (_) {
           availableSubjects = <String>[];
         }
       }
-      var state = await AppPreferences.readFocusState();
       final uid = currentUid();
-      if (state != null && uid != null && state['sessionId'] != null) {
+      if (state != null && uid != null && state['sessionId'] != null && !DayFlowConnectivity.shouldSkipNetwork) {
         try {
-          final serverSession = await supabase.from('study_sessions').select('id,ended_at').eq('id', state['sessionId']).eq('user_id', uid).maybeSingle();
+          final serverSession = await supabase
+              .from('study_sessions')
+              .select('id,ended_at')
+              .eq('id', state['sessionId'])
+              .eq('user_id', uid)
+              .maybeSingle()
+              .timeout(const Duration(seconds: 3));
           if (serverSession == null || serverSession['ended_at'] != null) {
             await AppPreferences.clearFocusState();
             state = null;
@@ -6315,11 +7369,11 @@ class _FocusTimerPageState extends State<FocusTimerPage> {
         targetPromptShown = true;
         HapticFeedback.heavyImpact();
         SystemSound.play(SystemSoundType.alert);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text('Focus target reached! Save your session or take a 5-min break.'),
-            action: SnackBarAction(label: '5m break', onPressed: () => unawaited(startBreak())),
-          ),
+        showAutoDismissSnackBar(
+          context,
+          'Focus target reached! Save your session or take a 5-min break.',
+          duration: const Duration(seconds: 4),
+          action: SnackBarAction(label: '5m break', onPressed: () => unawaited(startBreak())),
         );
       }
     });
@@ -6442,7 +7496,7 @@ class _FocusTimerPageState extends State<FocusTimerPage> {
         icon: Icons.timer_off_outlined,
         title: 'Discard focus session?',
         subtitle: 'Reset current timer progress',
-        message: 'This removes the unsaved focus session and resets your timer.',
+        message: 'Discard this session and reset the timer?',
         cancelLabel: 'Keep session',
         confirmLabel: 'Discard',
         destructive: true,
@@ -6494,25 +7548,33 @@ class _FocusTimerPageState extends State<FocusTimerPage> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(18, 6, 18, 28),
       children: [
-        if (onBreak)
-          Card(
-            color: emphasisPanel,
-            child: ListTile(
-              leading: Icon(Icons.coffee_rounded, color: mint),
-              title: Text('Short break', style: TextStyle(fontWeight: FontWeight.w900, color: emphasisForeground)),
-              subtitle: Text('Resume in ${(breakRemainingSeconds ~/ 60).toString().padLeft(2, '0')}:${(breakRemainingSeconds % 60).toString().padLeft(2, '0')}', style: TextStyle(color: emphasisForeground.withValues(alpha: .85))),
-              trailing: TextButton(
-                onPressed: () async {
-                  breakTicker?.cancel();
-                  setState(() => onBreak = false);
-                  breakEndsAt = null;
-                  breakRemainingSeconds = 0;
-                  await _persist();
-                },
-                child: const Text('End break'),
-              ),
-            ),
-          ),
+        AnimatedSize(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          child: !onBreak
+              ? const SizedBox.shrink()
+              : DayFlowEnter(
+                  child: Card(
+                    color: emphasisPanel,
+                    child: ListTile(
+                      leading: Icon(Icons.coffee_rounded, color: mint),
+                      title: Text('Short break', style: TextStyle(fontWeight: FontWeight.w900, color: emphasisForeground)),
+                      subtitle: Text('Resume in ${(breakRemainingSeconds ~/ 60).toString().padLeft(2, '0')}:${(breakRemainingSeconds % 60).toString().padLeft(2, '0')}', style: TextStyle(color: emphasisForeground.withValues(alpha: .85))),
+                      trailing: TextButton(
+                        onPressed: () async {
+                          DayFlowFeedback.confirm();
+                          breakTicker?.cancel();
+                          setState(() => onBreak = false);
+                          breakEndsAt = null;
+                          breakRemainingSeconds = 0;
+                          await _persist();
+                        },
+                        child: const Text('End break'),
+                      ),
+                    ),
+                  ),
+                ),
+        ),
         // Modern Zen Focus Timer Hero Card
         Container(
           padding: const EdgeInsets.fromLTRB(20, 26, 20, 24),
@@ -6527,7 +7589,9 @@ class _FocusTimerPageState extends State<FocusTimerPage> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Container(
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 220),
+                    curve: Curves.easeOutCubic,
                     padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
                     decoration: BoxDecoration(
                       color: ringColor.withValues(alpha: .16),
@@ -6536,19 +7600,28 @@ class _FocusTimerPageState extends State<FocusTimerPage> {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Container(width: 7, height: 7, decoration: BoxDecoration(color: ringColor, shape: BoxShape.circle)),
+                        AnimatedContainer(
+                          duration: const Duration(milliseconds: 220),
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(color: ringColor, shape: BoxShape.circle),
+                        ),
                         const SizedBox(width: 6),
-                        Text(
-                          onBreak
-                              ? 'SHORT BREAK'
-                              : overtime
-                                  ? 'OVERTIME +${((elapsed - target) / 60).floor()}M'
-                                  : running
-                                      ? 'IN FLOW'
-                                      : elapsed > 0
-                                          ? 'PAUSED'
-                                          : 'FOCUS MODE',
-                          style: TextStyle(letterSpacing: 1.1, fontSize: 10.5, fontWeight: FontWeight.w900, color: ringColor),
+                        AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 180),
+                          child: Text(
+                            onBreak
+                                ? 'SHORT BREAK'
+                                : overtime
+                                    ? 'OVERTIME +${((elapsed - target) / 60).floor()}M'
+                                    : running
+                                        ? 'IN FLOW'
+                                        : elapsed > 0
+                                            ? 'PAUSED'
+                                            : 'FOCUS MODE',
+                            key: ValueKey<String>('$onBreak:$overtime:$running:${elapsed > 0}'),
+                            style: TextStyle(letterSpacing: 1.1, fontSize: 10.5, fontWeight: FontWeight.w900, color: ringColor),
+                          ),
                         ),
                       ],
                     ),
@@ -6557,33 +7630,44 @@ class _FocusTimerPageState extends State<FocusTimerPage> {
                 ],
               ),
               const SizedBox(height: 22),
-              Container(
-                width: 236,
-                height: 236,
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: panel.withValues(alpha: AppPreferences.palette.isLight ? .90 : .72),
-                  boxShadow: [
-                    BoxShadow(color: ringColor.withValues(alpha: running ? .26 : .10), blurRadius: running ? 32 : 18, spreadRadius: running ? 2 : 0),
-                  ],
-                ),
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    SizedBox.expand(
-                      child: CircularProgressIndicator(
-                        value: progress == 0 ? .015 : progress,
-                        strokeWidth: 10,
-                        backgroundColor: panel2,
-                        valueColor: AlwaysStoppedAnimation(ringColor),
-                        strokeCap: StrokeCap.round,
+              AnimatedScale(
+                scale: running ? 1.03 : 1.0,
+                duration: const Duration(milliseconds: 300),
+                curve: Curves.easeOutCubic,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 300),
+                  curve: Curves.easeOutCubic,
+                  width: 236,
+                  height: 236,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: panel.withValues(alpha: AppPreferences.palette.isLight ? .90 : .72),
+                    boxShadow: [
+                      BoxShadow(color: ringColor.withValues(alpha: running ? .28 : .10), blurRadius: running ? 34 : 18, spreadRadius: running ? 2 : 0),
+                    ],
+                  ),
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      SizedBox.expand(
+                        child: TweenAnimationBuilder<double>(
+                          tween: Tween<double>(end: progress == 0 ? .015 : progress),
+                          duration: const Duration(milliseconds: 320),
+                          curve: Curves.easeOutCubic,
+                          builder: (_, val, __) => CircularProgressIndicator(
+                            value: val,
+                            strokeWidth: 10,
+                            backgroundColor: panel2,
+                            valueColor: AlwaysStoppedAnimation(ringColor),
+                            strokeCap: StrokeCap.round,
+                          ),
+                        ),
                       ),
-                    ),
                     Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text(timeText, style: const TextStyle(fontSize: 48, fontWeight: FontWeight.w900, letterSpacing: -1.6)),
+                        Text(timeText, style: const TextStyle(fontSize: 48, fontWeight: FontWeight.w900, letterSpacing: -1.6, fontFeatures: [FontFeature.tabularFigures()])),
                         const SizedBox(height: 4),
                         Text(selectedSubject, style: TextStyle(color: mutedText, fontSize: 12.5, fontWeight: FontWeight.w700)),
                         if (elapsed > 0 && !onBreak) ...[
@@ -6594,39 +7678,79 @@ class _FocusTimerPageState extends State<FocusTimerPage> {
                     ),
                   ],
                 ),
+                ),
               ),
               const SizedBox(height: 24),
               Row(
                 children: [
                   Expanded(
-                    child: SizedBox(
-                      height: 52,
-                      child: FilledButton.icon(
-                        onPressed: onBreak ? null : running ? pause : startOrResume,
-                        icon: Icon(running ? Icons.pause_rounded : Icons.play_arrow_rounded, size: 22),
-                        label: Text(running ? 'Pause' : elapsed > 0 ? 'Resume' : 'Start focus', style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w900)),
-                        style: FilledButton.styleFrom(backgroundColor: accent, foregroundColor: onAccent),
+                    child: DayFlowPressable(
+                      haptic: false,
+                      child: SizedBox(
+                        height: 52,
+                        child: FilledButton.icon(
+                          onPressed: onBreak
+                              ? null
+                              : () {
+                                  DayFlowFeedback.confirm();
+                                  if (running) {
+                                    pause();
+                                  } else {
+                                    startOrResume();
+                                  }
+                                },
+                          icon: AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 180),
+                            transitionBuilder: (c, a) => ScaleTransition(scale: a, child: FadeTransition(opacity: a, child: c)),
+                            child: Icon(running ? Icons.pause_rounded : Icons.play_arrow_rounded, key: ValueKey<bool>(running), size: 22),
+                          ),
+                          label: AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 180),
+                            child: Text(
+                              running ? 'Pause' : elapsed > 0 ? 'Resume' : 'Start focus',
+                              key: ValueKey<String>('$running:${elapsed > 0}'),
+                              style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w900),
+                            ),
+                          ),
+                          style: FilledButton.styleFrom(backgroundColor: accent, foregroundColor: onAccent),
+                        ),
                       ),
                     ),
                   ),
                   const SizedBox(width: 10),
-                  SizedBox(
-                    height: 52,
-                    width: 52,
-                    child: IconButton.filledTonal(
-                      onPressed: onBreak ? null : () => unawaited(startBreak()),
-                      icon: const Icon(Icons.coffee_outlined),
-                      tooltip: '5-min break',
+                  DayFlowPressable(
+                    haptic: false,
+                    child: SizedBox(
+                      height: 52,
+                      width: 52,
+                      child: IconButton.filledTonal(
+                        onPressed: onBreak
+                            ? null
+                            : () {
+                                DayFlowFeedback.confirm();
+                                unawaited(startBreak());
+                              },
+                        icon: const Icon(Icons.coffee_outlined),
+                        tooltip: '5-min break',
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),
-                  SizedBox(
-                    height: 52,
-                    width: 52,
-                    child: IconButton.filledTonal(
-                      onPressed: elapsed == 0 && sessionId == null ? null : reset,
-                      icon: const Icon(Icons.restart_alt_rounded),
-                      tooltip: 'Reset / discard',
+                  DayFlowPressable(
+                    haptic: false,
+                    child: SizedBox(
+                      height: 52,
+                      width: 52,
+                      child: IconButton.filledTonal(
+                        onPressed: elapsed == 0 && sessionId == null
+                            ? null
+                            : () {
+                                DayFlowFeedback.tap();
+                                reset();
+                              },
+                        icon: const Icon(Icons.restart_alt_rounded),
+                        tooltip: 'Reset / discard',
+                      ),
                     ),
                   ),
                 ],
@@ -6758,6 +7882,7 @@ Future<Map<String, dynamic>?> showItemEditorSheet(
 }) =>
     showModalBottomSheet<Map<String, dynamic>>(
       context: context,
+      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
@@ -6792,7 +7917,9 @@ class _ItemDialogState extends State<ItemDialog> {
       details = TextEditingController(),
       attachmentLinks = TextEditingController(),
       customMinutesCtrl = TextEditingController(),
-      newSubtaskCtrl = TextEditingController();
+      newSubtaskCtrl = TextEditingController(),
+      customEventTypeCtrl = TextEditingController(),
+      newDeadlineTaskCtrl = TextEditingController();
   late String currentKind;
   late DateTime date;
   String priority = 'medium';
@@ -6802,8 +7929,14 @@ class _ItemDialogState extends State<ItemDialog> {
   bool busy = false;
   bool showAdvanced = false;
   String recurrence = 'none';
+  String eventType = 'birthday'; // birthday, anniversary, custom
+  String eventRepeat = 'none'; // none, weekly, monthly, yearly
   String? dependsOnTaskId;
+  List<Map<String, dynamic>> allPlannerTasks = [];
   List<Map<String, dynamic>> selectableTasks = [];
+  final Set<String> deadlineLinkedTaskIds = <String>{};
+  final List<TextEditingController> deadlineChecklistCtrls = [];
+  final List<bool> deadlineChecklistDone = [];
   List<String> savedCategories = [];
   DateTime? recurrenceUntil;
   final List<TextEditingController> subtaskControllers = [];
@@ -6812,7 +7945,7 @@ class _ItemDialogState extends State<ItemDialog> {
   static const presetDurations = <int>[15, 25, 45, 60, 90];
 
   bool get isEditing => widget.existing != null;
-  Color get _kindColor => currentKind == 'study' ? accent : currentKind == 'assignment' ? mint : orange;
+  Color get _kindColor => currentKind == 'study' ? accent : currentKind == 'assignment' ? dangerColor : orange;
 
   Future<void> _loadLinks() async {
     try {
@@ -6821,8 +7954,10 @@ class _ItemDialogState extends State<ItemDialog> {
         PlannerRepository.selectRows('subjects', orderBy: 'name'),
       ]);
       if (!mounted) return;
+      final loadedTasks = List<Map<String, dynamic>>.from(results[0] as List);
       setState(() {
-        selectableTasks = List<Map<String, dynamic>>.from(results[0] as List)
+        allPlannerTasks = loadedTasks;
+        selectableTasks = loadedTasks
             .where((t) => t['status'] != 'completed' && '${t['id']}' != '${widget.existing?['id']}')
             .toList();
         savedCategories = List<Map<String, dynamic>>.from(results[1] as List)
@@ -6867,9 +8002,9 @@ class _ItemDialogState extends State<ItemDialog> {
     if (estimated != null && estimated > 0 && estimated <= 1440) minutes = estimated;
     customDurationMode = !presetDurations.contains(minutes);
     customMinutesCtrl.text = '$minutes';
-    final eventType = currentKind == 'study' ? 'Task' : currentKind == 'assignment' ? 'Assignment' : 'Exam';
+    final alarmKind = currentKind == 'study' ? 'Task' : currentKind == 'assignment' ? 'Assignment' : 'Exam';
     if (row['id'] != null) {
-      setAlarm = AppPreferences.isItemAlarmEnabledSync(eventType, '${row['id']}');
+      setAlarm = AppPreferences.isItemAlarmEnabledSync(alarmKind, '${row['id']}');
     }
     final rule = '${row['recurrence_rule'] ?? 'none'}';
     recurrence = const ['none', 'daily', 'weekdays', 'weekly', 'biweekly', 'monthly'].contains(rule) ? rule : 'none';
@@ -6882,6 +8017,21 @@ class _ItemDialogState extends State<ItemDialog> {
           subtaskControllers.add(TextEditingController(text: '${item['text'] ?? ''}'));
           subtaskCompleted.add(item['completed'] == true);
         }
+      }
+    }
+    if (currentKind == 'exam') {
+      final meta = extractEventMeta(row);
+      eventType = '${meta['eventType']}';
+      customEventTypeCtrl.text = '${meta['customEventType']}';
+      eventRepeat = '${meta['repeat']}';
+    } else if (currentKind == 'assignment') {
+      final meta = extractDeadlineMeta(row);
+      deadlineLinkedTaskIds
+        ..clear()
+        ..addAll(List<String>.from(meta['linkedTaskIds'] as List));
+      for (final c in List<Map<String, dynamic>>.from(meta['checklist'] as List)) {
+        deadlineChecklistCtrls.add(TextEditingController(text: '${c['text'] ?? ''}'));
+        deadlineChecklistDone.add(c['completed'] == true);
       }
     }
     if (recurrence != 'none' || dependsOnTaskId != null || subtaskControllers.isNotEmpty || attachmentLinks.text.isNotEmpty) {
@@ -6951,6 +8101,16 @@ class _ItemDialogState extends State<ItemDialog> {
     });
   }
 
+  void _addDeadlineTaskFromInput() {
+    final text = newDeadlineTaskCtrl.text.trim();
+    if (text.isEmpty) return;
+    setState(() {
+      deadlineChecklistCtrls.add(TextEditingController(text: text));
+      deadlineChecklistDone.add(false);
+      newDeadlineTaskCtrl.clear();
+    });
+  }
+
   void save() {
     if (busy) return;
     if (title.text.trim().isEmpty) {
@@ -6969,20 +8129,25 @@ class _ItemDialogState extends State<ItemDialog> {
       subtaskControllers.add(TextEditingController(text: newSubtaskCtrl.text.trim()));
       subtaskCompleted.add(false);
     }
+    if (newDeadlineTaskCtrl.text.trim().isNotEmpty) {
+      deadlineChecklistCtrls.add(TextEditingController(text: newDeadlineTaskCtrl.text.trim()));
+      deadlineChecklistDone.add(false);
+    }
     setState(() => busy = true);
+    final urlAttachments = attachmentLinks.text
+        .split('\n')
+        .map((v) => v.trim())
+        .where((v) => v.startsWith('http://') || v.startsWith('https://'))
+        .toSet()
+        .map<Map<String, dynamic>>((url) => {'url': url, 'label': url})
+        .toList();
     final common = <String, dynamic>{
       '_kind': currentKind,
       '_alarmEnabled': setAlarm,
       'title': title.text.trim(),
       'subject': subject.text.trim(),
       'description': details.text.trim(),
-      'attachments': attachmentLinks.text
-          .split('\n')
-          .map((v) => v.trim())
-          .where((v) => v.startsWith('http://') || v.startsWith('https://'))
-          .toSet()
-          .map((url) => {'url': url, 'label': url})
-          .toList(),
+      'attachments': urlAttachments,
     };
     Map<String, dynamic> result;
     if (currentKind == 'study') {
@@ -7003,15 +8168,38 @@ class _ItemDialogState extends State<ItemDialog> {
         ],
       };
     } else if (currentKind == 'assignment') {
+      final deadlineMeta = <String, dynamic>{
+        '_dayflow_meta': 'deadline',
+        'linkedTaskIds': deadlineLinkedTaskIds.toList(),
+        'checklist': [
+          for (var i = 0; i < deadlineChecklistCtrls.length; i++)
+            if (deadlineChecklistCtrls[i].text.trim().isNotEmpty)
+              {
+                'text': deadlineChecklistCtrls[i].text.trim(),
+                'completed': i < deadlineChecklistDone.length ? deadlineChecklistDone[i] : false,
+              },
+        ],
+      };
       result = {
         ...common,
+        'attachments': [...urlAttachments, deadlineMeta],
         'priority': priority,
         'due_at': date.toUtc().toIso8601String(),
         'status': widget.existing?['status'] ?? 'pending',
       };
     } else {
+      final eventMeta = <String, dynamic>{
+        '_dayflow_meta': 'event',
+        'eventType': eventType,
+        'customEventType': eventType == 'custom' ? customEventTypeCtrl.text.trim() : '',
+        'repeat': eventRepeat,
+      };
       // Do not send exams.priority or exams.status (not in live schema).
-      result = {...common, 'starts_at': date.toUtc().toIso8601String()};
+      result = {
+        ...common,
+        'attachments': [...urlAttachments, eventMeta],
+        'starts_at': date.toUtc().toIso8601String(),
+      };
     }
     Navigator.pop(context, result);
   }
@@ -7024,7 +8212,12 @@ class _ItemDialogState extends State<ItemDialog> {
     attachmentLinks.dispose();
     customMinutesCtrl.dispose();
     newSubtaskCtrl.dispose();
+    customEventTypeCtrl.dispose();
+    newDeadlineTaskCtrl.dispose();
     for (final c in subtaskControllers) {
+      c.dispose();
+    }
+    for (final c in deadlineChecklistCtrls) {
       c.dispose();
     }
     super.dispose();
@@ -7084,6 +8277,73 @@ class _ItemDialogState extends State<ItemDialog> {
                       ),
                       const SizedBox(height: 16),
                     ],
+                    if (currentKind == 'exam') ...[
+                      Text('Event type', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: mutedText)),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          for (final opt in const [
+                            ('birthday', 'Birthday', Icons.cake_rounded),
+                            ('anniversary', 'Anniversary', Icons.favorite_rounded),
+                            ('custom', 'Custom', Icons.edit_calendar_rounded),
+                          ]) ...[
+                            Expanded(
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(14),
+                                onTap: () => setState(() {
+                                  eventType = opt.$1;
+                                  if (!isEditing && (opt.$1 == 'birthday' || opt.$1 == 'anniversary') && eventRepeat == 'none') {
+                                    eventRepeat = 'yearly';
+                                  }
+                                }),
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 140),
+                                  padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
+                                  decoration: BoxDecoration(
+                                    color: eventType == opt.$1 ? orange.withValues(alpha: .16) : panel2.withValues(alpha: .6),
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(color: eventType == opt.$1 ? orange : outlineColor, width: eventType == opt.$1 ? 1.6 : 1),
+                                  ),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(opt.$3, size: 18, color: eventType == opt.$1 ? orange : mutedText),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        opt.$2,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: eventType == opt.$1 ? orange : mutedText),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                            if (opt.$1 != 'custom') const SizedBox(width: 8),
+                          ],
+                        ],
+                      ),
+                      AnimatedSize(
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOutCubic,
+                        child: eventType != 'custom'
+                            ? const SizedBox.shrink()
+                            : Padding(
+                                padding: const EdgeInsets.only(top: 10),
+                                child: TextField(
+                                  controller: customEventTypeCtrl,
+                                  textCapitalization: TextCapitalization.words,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Custom event type',
+                                    hintText: 'e.g. Meeting, Holiday, Appointment, Trip',
+                                    prefixIcon: Icon(Icons.label_outline_rounded, size: 19),
+                                  ),
+                                ),
+                              ),
+                      ),
+                      const SizedBox(height: 14),
+                    ],
                     TextField(
                       controller: title,
                       autofocus: !isEditing,
@@ -7093,9 +8353,13 @@ class _ItemDialogState extends State<ItemDialog> {
                         hintText: currentKind == 'study'
                             ? 'What needs to get done?'
                             : currentKind == 'assignment'
-                                ? 'What is due?'
-                                : 'Event name (e.g. Meeting, Dinner, Exam)',
-                        labelText: 'Title *',
+                                ? 'Deadline title (e.g. Final Report)'
+                                : eventType == 'birthday'
+                                    ? 'Whose birthday? (e.g. Mom’s Birthday)'
+                                    : eventType == 'anniversary'
+                                        ? 'Anniversary name (e.g. Wedding Anniversary)'
+                                        : 'Event name',
+                        labelText: currentKind == 'exam' ? 'Event name *' : 'Title *',
                       ),
                     ),
                     const SizedBox(height: 12),
@@ -7199,11 +8463,68 @@ class _ItemDialogState extends State<ItemDialog> {
                         ],
                       ),
                     ),
+                    if (currentKind == 'assignment') ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: dangerColor.withValues(alpha: .12),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: dangerColor.withValues(alpha: .35)),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(Icons.hourglass_bottom_rounded, size: 18, color: dangerColor),
+                            const SizedBox(width: 8),
+                            Text('Time remaining:', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: mutedText)),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                deadlineCountdownLabel(date),
+                                textAlign: TextAlign.right,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w900,
+                                  color: dangerColor,
+                                  fontFeatures: const [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    if (currentKind == 'exam') ...[
+                      const SizedBox(height: 16),
+                      Text('Repeat', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: mutedText)),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final r in const [
+                            ('none', 'Once'),
+                            ('weekly', 'Every week'),
+                            ('monthly', 'Every month'),
+                            ('yearly', 'Every year'),
+                          ])
+                            ChoiceChip(
+                              label: Text(r.$2),
+                              selected: eventRepeat == r.$1,
+                              selectedColor: orange.withValues(alpha: .20),
+                              onSelected: (_) => setState(() => eventRepeat = r.$1),
+                            ),
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: 14),
                     // Optional Set Alarm Tick Card
                     InkWell(
                       borderRadius: BorderRadius.circular(18),
-                      onTap: () => setState(() => setAlarm = !setAlarm),
+                      onTap: () {
+                        DayFlowFeedback.tap();
+                        setState(() => setAlarm = !setAlarm);
+                      },
                       child: AnimatedContainer(
                         duration: const Duration(milliseconds: 160),
                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
@@ -7274,6 +8595,128 @@ class _ItemDialogState extends State<ItemDialog> {
                             if (p != 'high') const SizedBox(width: 8),
                           ],
                         ],
+                      ),
+                    ],
+                    if (currentKind == 'assignment') ...[
+                      const SizedBox(height: 18),
+                      Builder(
+                        builder: (_) {
+                          var doneCnt = 0;
+                          var totalCnt = 0;
+                          for (var i = 0; i < deadlineChecklistCtrls.length; i++) {
+                            if (deadlineChecklistCtrls[i].text.trim().isNotEmpty) {
+                              totalCnt++;
+                              if (i < deadlineChecklistDone.length && deadlineChecklistDone[i]) doneCnt++;
+                            }
+                          }
+                          final ratio = totalCnt == 0 ? 0.0 : (doneCnt / totalCnt).clamp(0.0, 1.0);
+                          return Container(
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: dangerColor.withValues(alpha: .07),
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(color: dangerColor.withValues(alpha: .28)),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(Icons.checklist_rounded, size: 18, color: dangerColor),
+                                    const SizedBox(width: 8),
+                                    const Expanded(
+                                      child: Text('To-do list & progress', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w900)),
+                                    ),
+                                    if (totalCnt > 0)
+                                      Text(
+                                        '$doneCnt/$totalCnt • ${(ratio * 100).round()}%',
+                                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w900, color: dangerColor),
+                                      ),
+                                  ],
+                                ),
+                                if (totalCnt > 0) ...[
+                                  const SizedBox(height: 8),
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(999),
+                                    child: LinearProgressIndicator(
+                                      value: ratio,
+                                      minHeight: 7,
+                                      backgroundColor: dangerColor.withValues(alpha: .16),
+                                      valueColor: AlwaysStoppedAnimation<Color>(ratio >= 1.0 ? mint : dangerColor),
+                                    ),
+                                  ),
+                                ],
+                                const SizedBox(height: 12),
+                                for (var i = 0; i < deadlineChecklistCtrls.length; i++)
+                                  Padding(
+                                    padding: const EdgeInsets.only(bottom: 6),
+                                    child: Row(
+                                      children: [
+                                        Checkbox(
+                                          value: i < deadlineChecklistDone.length ? deadlineChecklistDone[i] : false,
+                                          activeColor: dangerColor,
+                                          shape: const CircleBorder(),
+                                          visualDensity: VisualDensity.compact,
+                                          onChanged: (v) => setState(() => deadlineChecklistDone[i] = v ?? false),
+                                        ),
+                                        Expanded(
+                                          child: TextField(
+                                            controller: deadlineChecklistCtrls[i],
+                                            style: TextStyle(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w700,
+                                              decoration: (i < deadlineChecklistDone.length && deadlineChecklistDone[i]) ? TextDecoration.lineThrough : null,
+                                              color: (i < deadlineChecklistDone.length && deadlineChecklistDone[i]) ? subtleText : foreground,
+                                            ),
+                                            decoration: InputDecoration(
+                                              isDense: true,
+                                              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                                              hintText: 'Task ${i + 1}',
+                                            ),
+                                          ),
+                                        ),
+                                        IconButton(
+                                          visualDensity: VisualDensity.compact,
+                                          onPressed: () => setState(() {
+                                            deadlineChecklistCtrls[i].dispose();
+                                            deadlineChecklistCtrls.removeAt(i);
+                                            if (i < deadlineChecklistDone.length) deadlineChecklistDone.removeAt(i);
+                                          }),
+                                          icon: Icon(Icons.close_rounded, size: 18, color: dangerColor),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: TextField(
+                                        controller: newDeadlineTaskCtrl,
+                                        textCapitalization: TextCapitalization.sentences,
+                                        textInputAction: TextInputAction.done,
+                                        onSubmitted: (_) => _addDeadlineTaskFromInput(),
+                                        decoration: const InputDecoration(
+                                          isDense: true,
+                                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                          hintText: 'Add a to-do item…',
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    IconButton(
+                                      onPressed: _addDeadlineTaskFromInput,
+                                      style: IconButton.styleFrom(
+                                        backgroundColor: dangerColor.withValues(alpha: .18),
+                                        foregroundColor: dangerColor,
+                                      ),
+                                      icon: const Icon(Icons.add_rounded),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          );
+                        },
                       ),
                     ],
                     if (currentKind == 'study') ...[
@@ -7382,13 +8825,17 @@ class _ItemDialogState extends State<ItemDialog> {
                     // Modern Collapsible More Options Card
                     InkWell(
                       borderRadius: BorderRadius.circular(18),
-                      onTap: () => setState(() => showAdvanced = !showAdvanced),
-                      child: Container(
+                      onTap: () {
+                        DayFlowFeedback.tap();
+                        setState(() => showAdvanced = !showAdvanced);
+                      },
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                         decoration: BoxDecoration(
-                          color: panel2.withValues(alpha: .55),
+                          color: showAdvanced ? accent.withValues(alpha: .10) : panel2.withValues(alpha: .55),
                           borderRadius: BorderRadius.circular(18),
-                          border: Border.all(color: outlineColor),
+                          border: Border.all(color: showAdvanced ? accent.withValues(alpha: .35) : outlineColor),
                         ),
                         child: Row(
                           children: [
@@ -7397,7 +8844,12 @@ class _ItemDialogState extends State<ItemDialog> {
                             const Expanded(child: Text('More options', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14))),
                             Text(showAdvanced ? 'Hide' : 'Repeat, steps, links', style: TextStyle(color: subtleText, fontSize: 12, fontWeight: FontWeight.w600)),
                             const SizedBox(width: 4),
-                            Icon(showAdvanced ? Icons.expand_less_rounded : Icons.keyboard_arrow_down_rounded, color: subtleText),
+                            AnimatedRotation(
+                              turns: showAdvanced ? 0.5 : 0.0,
+                              duration: const Duration(milliseconds: 200),
+                              curve: Curves.easeOutCubic,
+                              child: Icon(Icons.keyboard_arrow_down_rounded, color: subtleText),
+                            ),
                           ],
                         ),
                       ),
@@ -7620,6 +9072,7 @@ class _SubjectManagerPageState extends State<SubjectManagerPage> {
   Future<void> edit([Map<String, dynamic>? existing]) async {
     final result = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
+      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
@@ -7652,7 +9105,7 @@ class _SubjectManagerPageState extends State<SubjectManagerPage> {
       icon: Icons.delete_outline_rounded,
       title: 'Delete category?',
       subtitle: '${row['name'] ?? 'Category'}',
-      message: 'Remove ${row['name']} from your category list? Existing item labels remain unchanged.',
+      message: 'Remove “${row['name']}” from your categories?',
       confirmLabel: 'Delete',
       destructive: true,
     );
@@ -7668,7 +9121,7 @@ class _SubjectManagerPageState extends State<SubjectManagerPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: const Text('Categories & groups'), actions: [IconButton(onPressed: load, icon: const Icon(Icons.refresh_rounded))]),
-        floatingActionButton: FloatingActionButton.extended(onPressed: () => edit(), icon: const Icon(Icons.add), label: const Text('Add category')),
+        floatingActionButton: FloatingActionButton.extended(heroTag: 'categories_add_fab', onPressed: () => edit(), icon: const Icon(Icons.add), label: const Text('Add category')),
         body: loading
             ? const Center(child: CircularProgressIndicator())
             : RefreshIndicator(
@@ -7834,24 +9287,59 @@ class _SettingsPageState extends State<SettingsPage> {
     try {
       final uid = currentUid();
       if (uid == null) throw StateError('Sign in first.');
-      await PlannerRepository.flushPending();
-      await NotesRepository.flushPending();
-      final pendingCount = (await PlannerRepository.pendingCount()) + (await NotesRepository.pendingCount());
-      final conflictCount = await PlannerRepository.conflictCount();
-      if (pendingCount > 0 || conflictCount > 0) throw StateError('Sync pending changes and resolve conflicts before exporting a complete backup.');
-      const tables = <String>['study_tasks', 'assignments', 'exams', 'study_sessions', 'subjects', 'work_projects', 'goals', 'habits', 'habit_entries', 'planner_templates', 'activity_history'];
-      final profile = await supabase.from('profiles').select().eq('id', uid).maybeSingle();
-      final backup = <String, dynamic>{'app': 'DayFlow', 'version': 5, 'exported_at': DateTime.now().toUtc().toIso8601String(), 'profile': profile};
-      for (final table in tables) {
-        backup[table] = await supabase.from(table).select().eq('user_id', uid);
+      // Best-effort sync first if online, but NEVER block exporting!
+      if (!DayFlowConnectivity.shouldSkipNetwork) {
+        try {
+          await DayFlowConnectivity.ensureFreshSession();
+          await PlannerRepository.flushPending();
+          await NotesRepository.flushPending();
+        } catch (_) {}
+      }
+      const coreTables = <String>['study_tasks', 'assignments', 'exams', 'study_sessions', 'subjects'];
+      const extraTables = <String>['work_projects', 'goals', 'habits', 'habit_entries', 'planner_templates', 'activity_history'];
+      final profile = await ProfileRepository.fetchProfile(uid);
+      final backup = <String, dynamic>{
+        'app': 'Day Flow',
+        'version': 6,
+        'exported_at': DateTime.now().toUtc().toIso8601String(),
+        'profile': profile,
+      };
+      for (final table in coreTables) {
+        try {
+          backup[table] = await PlannerRepository.selectRows(table);
+        } catch (_) {
+          backup[table] = <dynamic>[];
+        }
+      }
+      for (final table in extraTables) {
+        try {
+          if (!DayFlowConnectivity.shouldSkipNetwork) {
+            backup[table] = await supabase.from(table).select().eq('user_id', uid).timeout(const Duration(seconds: 3));
+          } else {
+            backup[table] = <dynamic>[];
+          }
+        } catch (_) {
+          backup[table] = <dynamic>[];
+        }
       }
       final notesBackup = await NotesRepository.exportForBackup();
       backup.addAll(notesBackup);
-      final file = File('${Directory.systemTemp.path}/dayflow_backup_${DateFormat('yyyyMMdd_HHmmss').format(DateTime.now())}.json');
-      await file.writeAsString(const JsonEncoder.withIndent('  ').convert(backup));
-      await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], text: 'DayFlow data backup'));
+
+      final prettyJson = const JsonEncoder.withIndent('  ').convert(backup);
+      final ts = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
+      final dir = Directory('${Directory.systemTemp.path}/dayflow_backups');
+      if (!await dir.exists()) await dir.create(recursive: true);
+      final file = File('${dir.path}/dayflow_backup_$ts.json');
+      await file.writeAsString(prettyJson);
+      await Clipboard.setData(ClipboardData(text: prettyJson));
+      if (mounted) {
+        showAutoDismissSnackBar(context, 'Backup ready & copied to clipboard.');
+      }
+      try {
+        await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], text: 'Day Flow backup ($ts)'));
+      } catch (_) {}
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not export backup: $e')));
+      if (mounted) showAutoDismissSnackBar(context, 'Could not export backup right now.');
     } finally {
       if (mounted) setState(() => exporting = false);
     }
@@ -7860,6 +9348,7 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _restore() async {
     final jsonText = await showModalBottomSheet<String>(
       context: context,
+      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
@@ -7868,64 +9357,78 @@ class _SettingsPageState extends State<SettingsPage> {
     );
     if (!mounted || jsonText == null || jsonText.trim().isEmpty) return;
     try {
-      final decoded = jsonDecode(jsonText);
-      if (decoded is! Map || decoded['app'] != 'DayFlow') throw const FormatException('This does not look like a DayFlow backup.');
+      final decoded = jsonDecode(jsonText.trim());
+      final appTag = decoded is Map ? '${decoded['app'] ?? ''}'.trim().toLowerCase() : '';
+      if (decoded is! Map || (appTag != 'dayflow' && appTag != 'day flow')) {
+        throw const FormatException('This does not look like a Day Flow backup.');
+      }
       final uid = currentUid();
       if (uid == null) throw StateError('Sign in first.');
       final confirmed = await showDayFlowConfirmSheet(
         context,
         icon: Icons.merge_type_rounded,
-        title: 'Merge this backup?',
-        subtitle: 'Restore DayFlow records into your account',
-        message: 'Items with matching IDs will be replaced, and any new items from the backup will be added.',
-        confirmLabel: 'Merge backup',
+        title: 'Restore this backup?',
+        subtitle: 'Merge records into your Day Flow account',
+        message: 'Matching items will be updated and missing ones added.',
+        confirmLabel: 'Restore backup',
       );
       if (!mounted || confirmed != true) return;
-      await PlannerRepository.flushPending();
-      if (!mounted) return;
-      if (await PlannerRepository.pendingCount() > 0) throw StateError('Sync pending changes before restoring a backup.');
-      if (await PlannerRepository.conflictCount() > 0) throw StateError('Resolve sync conflicts before restoring a backup.');
+      if (!DayFlowConnectivity.shouldSkipNetwork) {
+        await DayFlowConnectivity.ensureFreshSession();
+      }
       var restored = 0;
       var skipped = 0;
-      final deferredTaskDependencies = <Map<String, String>>[];
-      const tables = ['work_projects', 'subjects', 'goals', 'habits', 'study_tasks', 'assignments', 'exams', 'study_sessions', 'habit_entries', 'planner_templates', 'activity_history'];
-      for (final table in tables) {
+      const coreTables = ['subjects', 'study_tasks', 'assignments', 'exams', 'study_sessions'];
+      const extraTables = ['work_projects', 'goals', 'habits', 'habit_entries', 'planner_templates', 'activity_history'];
+
+      for (final table in coreTables) {
         final value = decoded[table];
         if (value is! List) continue;
         for (final raw in value) {
           if (raw is! Map) { skipped++; continue; }
-          final row = Map<String, dynamic>.from(raw);
-          row['user_id'] = uid;
-          if (table == 'study_tasks' && row['depends_on_task_id'] != null) {
-            deferredTaskDependencies.add({'id': '${row['id']}', 'depends_on_task_id': '${row['depends_on_task_id']}'});
-            row['depends_on_task_id'] = null;
+          try {
+            await PlannerRepository.restoreRow(table, Map<String, dynamic>.from(raw));
+            restored++;
+          } catch (e) {
+            skipped++;
+            debugPrint('Skipped backup row in $table: $e');
           }
-          try { await supabase.from(table).upsert(row, onConflict: 'id'); restored++; } catch (e) { skipped++; debugPrint('Skipped backup row in $table: $e'); }
         }
       }
-      for (final link in deferredTaskDependencies) {
-        try {
-          final id = link['id']!;
-          final exists = await supabase.from('study_tasks').select('id').eq('user_id', uid).eq('id', id).maybeSingle();
-          if (exists != null) {
-            await supabase.from('study_tasks').update({'depends_on_task_id': link['depends_on_task_id']}).eq('user_id', uid).eq('id', id);
-          } else { skipped++; }
-        } catch (e) { skipped++; }
+      for (final table in extraTables) {
+        final value = decoded[table];
+        if (value is! List) continue;
+        for (final raw in value) {
+          if (raw is! Map) { skipped++; continue; }
+          final row = Map<String, dynamic>.from(raw)..['user_id'] = uid;
+          try {
+            if (!DayFlowConnectivity.shouldSkipNetwork) {
+              await supabase.from(table).upsert(row, onConflict: 'id').timeout(const Duration(seconds: 4));
+            }
+            restored++;
+          } catch (_) {
+            skipped++;
+          }
+        }
       }
       final notesRestore = await NotesRepository.restoreFromBackup(Map<String, dynamic>.from(decoded));
       restored += notesRestore.restored;
       skipped += notesRestore.skipped;
       if (decoded['profile'] is Map) {
-        try { await supabase.from('profiles').upsert({...Map<String, dynamic>.from(decoded['profile'] as Map), 'id': uid}); } catch (_) { skipped++; }
+        try {
+          await ProfileRepository.saveProfile(uid, {...Map<String, dynamic>.from(decoded['profile'] as Map), 'id': uid});
+        } catch (_) {}
       }
+      await NotificationService.instance.syncForCurrentUser();
+      DayFlowConnectivity.notifySynced();
       if (mounted) {
         await _load();
         if (!mounted) return;
-        final message = skipped == 0 ? 'Restored $restored planner records.' : 'Restored $restored records; skipped $skipped rows.';
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+        final message = skipped == 0 ? 'Restored $restored items.' : 'Restored $restored items ($skipped skipped).';
+        showAutoDismissSnackBar(context, message);
       }
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not restore backup: $e')));
+      if (mounted) showAutoDismissSnackBar(context, 'Could not restore backup: invalid format.');
     }
   }
 
@@ -7935,13 +9438,24 @@ class _SettingsPageState extends State<SettingsPage> {
     if (syncing) return;
     setState(() => syncing = true);
     try {
-      await PlannerRepository.flushPending();
-      await NotesRepository.flushPending();
-      await NotificationService.instance.syncForCurrentUser();
+      final online = await DayFlowConnectivity.probeInternet();
+      if (online) {
+        await DayFlowConnectivity.ensureFreshSession();
+        await ProfileRepository.flushPending();
+        await PlannerRepository.flushPending();
+        await NotesRepository.flushPending();
+        await NotificationService.instance.syncForCurrentUser();
+        DayFlowConnectivity.notifySynced();
+      }
       await _load();
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(pending == 0 ? 'All synced up.' : '$pending changes still waiting for connection.')));
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Sync failed: $e')));
+      if (mounted) {
+        showAutoDismissSnackBar(
+          context,
+          pending == 0 ? 'All synced up.' : '$pending changes still waiting for connection.',
+        );
+      }
+    } catch (_) {
+      if (mounted) showAutoDismissSnackBar(context, 'Could not sync right now. Check your connection.');
     } finally {
       if (mounted) setState(() => syncing = false);
     }
@@ -7953,7 +9467,7 @@ class _SettingsPageState extends State<SettingsPage> {
       icon: Icons.warning_amber_rounded,
       title: 'Delete all app data?',
       subtitle: 'Step 1 of 2',
-      message: 'This permanently deletes your tasks, deadlines, events, focus sessions, categories, and notes from this device and Supabase. Your profile and sign-in stay intact.',
+      message: 'Deletes all tasks, deadlines, events, focus logs, and notes. Your account stays intact.',
       confirmLabel: 'Continue',
       destructive: true,
     );
@@ -7963,7 +9477,7 @@ class _SettingsPageState extends State<SettingsPage> {
       icon: Icons.delete_forever_rounded,
       title: 'Confirm permanent deletion',
       subtitle: 'Step 2 of 2 — cannot be undone',
-      message: 'Are you sure you want to permanently remove all of your DayFlow data from your account?',
+      message: 'Are you sure you want to delete all of your DayFlow data?',
       cancelLabel: 'Keep data',
       confirmLabel: 'Delete everything',
       destructive: true,
@@ -8028,13 +9542,20 @@ class _SettingsPageState extends State<SettingsPage> {
                     Builder(builder: (_) {
                       final p = AppPreferences.paletteFor(name);
                       final selected = AppPreferences.themeName == name;
-                      return InkWell(
-                        borderRadius: BorderRadius.circular(20),
-                        onTap: () async {
-                          await AppPreferences.setTheme(name);
-                          if (mounted) setState(() {});
-                        },
-                        child: AnimatedContainer(
+                      return DayFlowPressable(
+                        haptic: false,
+                        child: AnimatedScale(
+                          scale: selected ? 1.03 : 0.98,
+                          duration: const Duration(milliseconds: 200),
+                          curve: Curves.easeOutCubic,
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(20),
+                            onTap: () async {
+                              DayFlowFeedback.confirm();
+                              await AppPreferences.setTheme(name);
+                              if (mounted) setState(() {});
+                            },
+                            child: AnimatedContainer(
                           duration: const Duration(milliseconds: 160),
                           width: 108,
                           padding: const EdgeInsets.all(10),
@@ -8071,6 +9592,8 @@ class _SettingsPageState extends State<SettingsPage> {
                             ],
                           ),
                         ),
+                          ),
+                        ),
                       );
                     }),
                     const SizedBox(width: 10),
@@ -8105,13 +9628,18 @@ class _SettingsPageState extends State<SettingsPage> {
                       runSpacing: 10,
                       children: [
                         for (final c in accentChoices)
-                          InkWell(
-                            borderRadius: BorderRadius.circular(999),
-                            onTap: () async {
-                              await AppPreferences.setAccentColor(c);
-                              if (mounted) setState(() {});
-                            },
-                            child: AnimatedContainer(
+                          AnimatedScale(
+                            scale: AppPreferences.accentColorValue == c ? 1.14 : 1.0,
+                            duration: const Duration(milliseconds: 180),
+                            curve: Curves.easeOutCubic,
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(999),
+                              onTap: () async {
+                                DayFlowFeedback.tap();
+                                await AppPreferences.setAccentColor(c);
+                                if (mounted) setState(() {});
+                              },
+                              child: AnimatedContainer(
                               duration: const Duration(milliseconds: 140),
                               width: 36,
                               height: 36,
@@ -8121,7 +9649,13 @@ class _SettingsPageState extends State<SettingsPage> {
                                 border: AppPreferences.accentColorValue == c ? Border.all(color: foreground, width: 3) : null,
                                 boxShadow: AppPreferences.accentColorValue == c ? [BoxShadow(color: Color(c).withValues(alpha: .45), blurRadius: 10)] : null,
                               ),
-                              child: AppPreferences.accentColorValue == c ? Icon(Icons.check_rounded, size: 18, color: onColor(Color(c))) : null,
+                              child: AnimatedSwitcher(
+                                duration: const Duration(milliseconds: 160),
+                                child: AppPreferences.accentColorValue == c
+                                    ? Icon(Icons.check_rounded, key: const ValueKey('chk'), size: 18, color: onColor(Color(c)))
+                                    : const SizedBox.shrink(),
+                              ),
+                            ),
                             ),
                           ),
                       ],
@@ -8137,12 +9671,52 @@ class _SettingsPageState extends State<SettingsPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    SwitchListTile(contentPadding: EdgeInsets.zero, value: use24, title: const Text('24-hour clock', style: TextStyle(fontWeight: FontWeight.w700)), onChanged: (v) async { await AppPreferences.setTimeFormat24h(v); if (mounted) setState(() => use24 = v); }),
-                    SwitchListTile(contentPadding: EdgeInsets.zero, value: monday, title: const Text('Week starts on Monday', style: TextStyle(fontWeight: FontWeight.w700)), onChanged: (v) async { await AppPreferences.setWeekStartsMonday(v); if (mounted) setState(() => monday = v); }),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: use24,
+                      title: const Text('24-hour clock', style: TextStyle(fontWeight: FontWeight.w700)),
+                      onChanged: (v) async {
+                        if (mounted) setState(() => use24 = v);
+                        await AppPreferences.setTimeFormat24h(v);
+                      },
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: monday,
+                      title: const Text('Week starts on Monday', style: TextStyle(fontWeight: FontWeight.w700)),
+                      onChanged: (v) async {
+                        if (mounted) setState(() => monday = v);
+                        await AppPreferences.setWeekStartsMonday(v);
+                      },
+                    ),
                     const Divider(height: 16),
-                    SwitchListTile(contentPadding: EdgeInsets.zero, value: showWorkspace, title: const Text('Home quick-stat pills', style: TextStyle(fontWeight: FontWeight.w700)), onChanged: (v) async { await AppPreferences.setDashboardSection('workspace', v); if (mounted) setState(() => showWorkspace = v); }),
-                    SwitchListTile(contentPadding: EdgeInsets.zero, value: showCalendar, title: const Text('Home calendar', style: TextStyle(fontWeight: FontWeight.w700)), onChanged: (v) async { await AppPreferences.setDashboardSection('calendar', v); if (mounted) setState(() => showCalendar = v); }),
-                    SwitchListTile(contentPadding: EdgeInsets.zero, value: showComingUp, title: const Text('Home upcoming list', style: TextStyle(fontWeight: FontWeight.w700)), onChanged: (v) async { await AppPreferences.setDashboardSection('coming_up', v); if (mounted) setState(() => showComingUp = v); }),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: showWorkspace,
+                      title: const Text('Home quick-stat pills', style: TextStyle(fontWeight: FontWeight.w700)),
+                      onChanged: (v) async {
+                        if (mounted) setState(() => showWorkspace = v);
+                        await AppPreferences.setDashboardSection('workspace', v);
+                      },
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: showCalendar,
+                      title: const Text('Home calendar', style: TextStyle(fontWeight: FontWeight.w700)),
+                      onChanged: (v) async {
+                        if (mounted) setState(() => showCalendar = v);
+                        await AppPreferences.setDashboardSection('calendar', v);
+                      },
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: showComingUp,
+                      title: const Text('Home upcoming list', style: TextStyle(fontWeight: FontWeight.w700)),
+                      onChanged: (v) async {
+                        if (mounted) setState(() => showComingUp = v);
+                        await AppPreferences.setDashboardSection('coming_up', v);
+                      },
+                    ),
                     const Divider(height: 18),
                     Text('Default task duration', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13, color: mutedText)),
                     const SizedBox(height: 8),
@@ -8177,7 +9751,11 @@ class _SettingsPageState extends State<SettingsPage> {
                       value: reminders,
                       title: const Text('Pre-task notifications', style: TextStyle(fontWeight: FontWeight.w700)),
                       subtitle: Text('Heads-up alert before scheduled time', style: TextStyle(color: mutedText, fontSize: 12)),
-                      onChanged: (v) async { await AppPreferences.setRemindersEnabled(v); if (mounted) setState(() => reminders = v); await NotificationService.instance.syncForCurrentUser(); },
+                      onChanged: (v) async {
+                        if (mounted) setState(() => reminders = v);
+                        await AppPreferences.setRemindersEnabled(v);
+                        await NotificationService.instance.syncForCurrentUser();
+                      },
                     ),
                     Wrap(
                       spacing: 8,
@@ -8204,7 +9782,11 @@ class _SettingsPageState extends State<SettingsPage> {
                       value: alarms,
                       title: const Text('Exact-time alarms', style: TextStyle(fontWeight: FontWeight.w700)),
                       subtitle: Text('Allow alarms on items where “Set alarm” is ticked', style: TextStyle(color: mutedText, fontSize: 12)),
-                      onChanged: (v) async { await AppPreferences.setAlarmEnabled(v); if (mounted) setState(() => alarms = v); await NotificationService.instance.syncForCurrentUser(); },
+                      onChanged: (v) async {
+                        if (mounted) setState(() => alarms = v);
+                        await AppPreferences.setAlarmEnabled(v);
+                        await NotificationService.instance.syncForCurrentUser();
+                      },
                     ),
                   ],
                 ),
@@ -8308,6 +9890,7 @@ Future<bool?> showDayFlowConfirmSheet(
 }) {
   return showModalBottomSheet<bool>(
     context: context,
+    sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
     showDragHandle: true,
     backgroundColor: Theme.of(context).scaffoldBackgroundColor,
     builder: (ctx) {
@@ -8418,6 +10001,7 @@ Future<void> showDayFlowItemActionsSheet(
 }) async {
   await showModalBottomSheet<void>(
     context: context,
+    sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
     showDragHandle: true,
     backgroundColor: Theme.of(context).scaffoldBackgroundColor,
     builder: (ctx) => SafeArea(
@@ -8494,7 +10078,7 @@ Future<void> showDayFlowItemActionsSheet(
                   child: Icon(Icons.delete_outline_rounded, color: dangerColor, size: 19),
                 ),
                 title: Text('Delete', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5, color: dangerColor)),
-                subtitle: Text('Permanently remove from device and Supabase', style: TextStyle(fontSize: 12, color: mutedText)),
+                subtitle: Text('Remove this item', style: TextStyle(fontSize: 12, color: mutedText)),
                 trailing: Icon(Icons.chevron_right_rounded, size: 20, color: dangerColor.withValues(alpha: .5)),
                 onTap: () {
                   Navigator.pop(ctx);
@@ -8791,6 +10375,31 @@ class _RestoreBackupSheet extends StatefulWidget {
 
 class _RestoreBackupSheetState extends State<_RestoreBackupSheet> {
   final _input = TextEditingController();
+  List<File> _savedBackups = <File>[];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSavedBackups();
+  }
+
+  Future<void> _loadSavedBackups() async {
+    try {
+      final dir = Directory('${Directory.systemTemp.path}/dayflow_backups');
+      if (!await dir.exists()) return;
+      final files = dir.listSync().whereType<File>().where((f) => f.path.endsWith('.json')).toList()
+        ..sort((a, b) => b.statSync().modified.compareTo(a.statSync().modified));
+      if (mounted) setState(() => _savedBackups = files.take(5).toList());
+    } catch (_) {}
+  }
+
+  Future<void> _pasteClipboard() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text?.trim() ?? '';
+    if (text.isNotEmpty && mounted) {
+      setState(() => _input.text = text);
+    }
+  }
 
   @override
   void dispose() {
@@ -8827,7 +10436,31 @@ class _RestoreBackupSheetState extends State<_RestoreBackupSheet> {
                 ),
               ],
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                ActionChip(
+                  avatar: Icon(Icons.content_paste_rounded, size: 16, color: accent),
+                  label: const Text('Paste from clipboard', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5)),
+                  onPressed: _pasteClipboard,
+                ),
+                for (final f in _savedBackups.take(2))
+                  ActionChip(
+                    avatar: Icon(Icons.description_outlined, size: 16, color: mint),
+                    label: Text(
+                      f.path.split(Platform.pathSeparator).last.replaceFirst('dayflow_backup_', '').replaceFirst('.json', ''),
+                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
+                    ),
+                    onPressed: () async {
+                      final content = await f.readAsString();
+                      if (mounted) setState(() => _input.text = content);
+                    },
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
@@ -8837,10 +10470,10 @@ class _RestoreBackupSheetState extends State<_RestoreBackupSheet> {
               ),
               child: TextField(
                 controller: _input,
-                maxLines: 8,
+                maxLines: 7,
                 style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
                 decoration: const InputDecoration(
-                  hintText: 'Paste the contents of a DayFlow JSON backup here...',
+                  hintText: 'Paste your Day Flow JSON backup here, or tap a quick option above…',
                   border: InputBorder.none,
                   enabledBorder: InputBorder.none,
                   focusedBorder: InputBorder.none,
@@ -8880,5 +10513,86 @@ class _RestoreBackupSheetState extends State<_RestoreBackupSheet> {
         ),
       ),
     );
+  }
+}
+
+
+class ProfileRepository {
+  static String _cacheKey(String uid) => 'dayflow_profile_cache_$uid';
+  static String _dirtyKey(String uid) => 'dayflow_profile_dirty_$uid';
+
+  static Future<Map<String, dynamic>?> fetchProfile(String uid) async {
+    final prefs = await SharedPreferences.getInstance();
+    Map<String, dynamic>? cached;
+    final raw = prefs.getString(_cacheKey(uid));
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) cached = Map<String, dynamic>.from(decoded);
+      } catch (_) {}
+    }
+    if (DayFlowConnectivity.shouldSkipNetwork) return cached;
+    try {
+      final remote = await supabase
+          .from('profiles')
+          .select()
+          .eq('id', uid)
+          .maybeSingle()
+          .timeout(const Duration(seconds: 4));
+      DayFlowConnectivity.markOnline();
+      if (remote != null) {
+        final map = Map<String, dynamic>.from(remote);
+        // If local offline edits are pending, preserve them until flushed
+        if (prefs.getBool(_dirtyKey(uid)) == true && cached != null) {
+          return cached;
+        }
+        await prefs.setString(_cacheKey(uid), jsonEncode(map));
+        return map;
+      }
+      return cached;
+    } catch (_) {
+      DayFlowConnectivity.markOffline();
+      return cached;
+    }
+  }
+
+  static Future<bool> saveProfile(String uid, Map<String, dynamic> row) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_cacheKey(uid), jsonEncode(row));
+    await prefs.setBool(_dirtyKey(uid), true);
+    if (DayFlowConnectivity.shouldSkipNetwork) return false;
+    try {
+      await supabase.from('profiles').upsert(row).timeout(const Duration(seconds: 4));
+      await prefs.setBool(_dirtyKey(uid), false);
+      DayFlowConnectivity.markOnline();
+      return true;
+    } catch (_) {
+      DayFlowConnectivity.markOffline();
+      return false;
+    }
+  }
+
+  static Future<bool> hasPendingProfile() async {
+    final uid = currentUid();
+    if (uid == null) return false;
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_dirtyKey(uid)) == true;
+  }
+
+  static Future<void> flushPending() async {
+    final uid = currentUid();
+    if (uid == null || DayFlowConnectivity.shouldSkipNetwork) return;
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool(_dirtyKey(uid)) != true) return;
+    final raw = prefs.getString(_cacheKey(uid));
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final row = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+      await supabase.from('profiles').upsert(row).timeout(const Duration(seconds: 4));
+      await prefs.setBool(_dirtyKey(uid), false);
+      DayFlowConnectivity.markOnline();
+    } catch (_) {
+      DayFlowConnectivity.markOffline();
+    }
   }
 }

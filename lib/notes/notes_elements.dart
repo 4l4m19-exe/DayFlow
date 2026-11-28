@@ -1619,8 +1619,9 @@ class _NoteTimerBodyState extends State<_NoteTimerBody> {
   Future<void> _editConfig() async {
     if (_isDateCountdown) {
       final initialTarget = DateTime.tryParse('${widget.element.data['target_at']}')?.toLocal() ?? DateTime.now().add(const Duration(days: 7));
-      final picked = await showModalBottomSheet<({String label, DateTime target})>(
+      final picked = await showModalBottomSheet<({String label, DateTime target, bool alarmOnEnd, bool notify1h, bool notify1d})>(
         context: context,
+        sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
         isScrollControlled: true,
         useSafeArea: true,
         showDragHandle: true,
@@ -1628,6 +1629,9 @@ class _NoteTimerBodyState extends State<_NoteTimerBody> {
         builder: (_) => _CountdownEditorSheet(
           initialLabel: '${widget.element.data['label'] ?? 'Event Countdown'}',
           initialTarget: initialTarget,
+          initialAlarmOnEnd: widget.element.data['alarm_on_end'] == true,
+          initialNotify1h: widget.element.data['notify_1h'] == true,
+          initialNotify1d: widget.element.data['notify_1d'] == true,
         ),
       );
       if (picked == null) return;
@@ -1636,12 +1640,19 @@ class _NoteTimerBodyState extends State<_NoteTimerBody> {
         'mode': 'date_countdown',
         'label': picked.label,
         'target_at': picked.target.toUtc().toIso8601String(),
+        'alarm_on_end': picked.alarmOnEnd,
+        'notify_1h': picked.notify1h,
+        'notify_1d': picked.notify1d,
       }));
+      Future<void>.delayed(const Duration(milliseconds: 350), () {
+        NotesRepository.onCountdownAlertsChanged?.call();
+      });
       return;
     }
 
     final picked = await showModalBottomSheet<({String label, int secs})>(
       context: context,
+      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
@@ -1748,6 +1759,22 @@ class _NoteTimerBodyState extends State<_NoteTimerBody> {
                     style: TextStyle(color: widget.textColor, fontWeight: FontWeight.w900, fontSize: 14.5, letterSpacing: -.2),
                   ),
                 ),
+                if (widget.element.data['alarm_on_end'] == true)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 4),
+                    child: Tooltip(
+                      message: 'Alarm set when countdown ends',
+                      child: Icon(Icons.alarm_on_rounded, size: 15, color: Colors.orange.shade400),
+                    ),
+                  ),
+                if (widget.element.data['notify_1h'] == true || widget.element.data['notify_1d'] == true)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 4),
+                    child: Tooltip(
+                      message: 'Countdown reminders active',
+                      child: Icon(Icons.notifications_active_outlined, size: 15, color: accent),
+                    ),
+                  ),
                 if (!widget.element.locked)
                   InkWell(
                     borderRadius: BorderRadius.circular(999),
@@ -2329,7 +2356,16 @@ class _NoteAudioRecorderSheetState extends State<NoteAudioRecorderSheet> {
 class _CountdownEditorSheet extends StatefulWidget {
   final String initialLabel;
   final DateTime initialTarget;
-  const _CountdownEditorSheet({required this.initialLabel, required this.initialTarget});
+  final bool initialAlarmOnEnd;
+  final bool initialNotify1h;
+  final bool initialNotify1d;
+  const _CountdownEditorSheet({
+    required this.initialLabel,
+    required this.initialTarget,
+    this.initialAlarmOnEnd = false,
+    this.initialNotify1h = false,
+    this.initialNotify1d = false,
+  });
 
   @override
   State<_CountdownEditorSheet> createState() => _CountdownEditorSheetState();
@@ -2338,12 +2374,18 @@ class _CountdownEditorSheet extends StatefulWidget {
 class _CountdownEditorSheetState extends State<_CountdownEditorSheet> {
   late final TextEditingController _labelCtrl;
   late DateTime _target;
+  late bool _alarmOnEnd;
+  late bool _notify1h;
+  late bool _notify1d;
 
   @override
   void initState() {
     super.initState();
     _labelCtrl = TextEditingController(text: widget.initialLabel);
     _target = widget.initialTarget;
+    _alarmOnEnd = widget.initialAlarmOnEnd;
+    _notify1h = widget.initialNotify1h;
+    _notify1d = widget.initialNotify1d;
   }
 
   @override
@@ -2546,6 +2588,53 @@ class _CountdownEditorSheetState extends State<_CountdownEditorSheet> {
                 ActionChip(label: const Text('+1 month'), onPressed: () => _applyOffset(const Duration(days: 30))),
               ],
             ),
+            const SizedBox(height: 16),
+            Text('ALERTS & REMINDERS', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: .8, color: scheme.onSurface.withValues(alpha: .55))),
+            const SizedBox(height: 8),
+            Container(
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: outline),
+              ),
+              child: Column(
+                children: [
+                  SwitchListTile.adaptive(
+                    dense: true,
+                    secondary: Icon(Icons.alarm_on_rounded, color: _alarmOnEnd ? Colors.orange.shade400 : scheme.onSurface.withValues(alpha: .55), size: 20),
+                    title: const Text('Alarm when countdown ends', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800)),
+                    subtitle: Text('Ring full-screen alarm at target time', style: TextStyle(fontSize: 11.5, color: scheme.onSurface.withValues(alpha: .58))),
+                    value: _alarmOnEnd,
+                    onChanged: (v) {
+                      HapticFeedback.selectionClick();
+                      setState(() => _alarmOnEnd = v);
+                    },
+                  ),
+                  Divider(height: 1, indent: 52, color: outline),
+                  SwitchListTile.adaptive(
+                    dense: true,
+                    secondary: Icon(Icons.notifications_active_outlined, color: _notify1h ? scheme.primary : scheme.onSurface.withValues(alpha: .55), size: 20),
+                    title: const Text('Notify 1 hour before', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800)),
+                    value: _notify1h,
+                    onChanged: (v) {
+                      HapticFeedback.selectionClick();
+                      setState(() => _notify1h = v);
+                    },
+                  ),
+                  Divider(height: 1, indent: 52, color: outline),
+                  SwitchListTile.adaptive(
+                    dense: true,
+                    secondary: Icon(Icons.event_note_outlined, color: _notify1d ? scheme.primary : scheme.onSurface.withValues(alpha: .55), size: 20),
+                    title: const Text('Notify 1 day before', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800)),
+                    value: _notify1d,
+                    onChanged: (v) {
+                      HapticFeedback.selectionClick();
+                      setState(() => _notify1d = v);
+                    },
+                  ),
+                ],
+              ),
+            ),
             const SizedBox(height: 20),
             Row(
               children: [
@@ -2563,10 +2652,16 @@ class _CountdownEditorSheetState extends State<_CountdownEditorSheet> {
                 Expanded(
                   flex: 2,
                   child: FilledButton(
-                    onPressed: () => Navigator.pop(context, (
-                      label: _labelCtrl.text.trim().isEmpty ? 'Event Countdown' : _labelCtrl.text.trim(),
-                      target: _target,
-                    )),
+                    onPressed: () {
+                      HapticFeedback.lightImpact();
+                      Navigator.pop(context, (
+                        label: _labelCtrl.text.trim().isEmpty ? 'Event Countdown' : _labelCtrl.text.trim(),
+                        target: _target,
+                        alarmOnEnd: _alarmOnEnd,
+                        notify1h: _notify1h,
+                        notify1d: _notify1d,
+                      ));
+                    },
                     style: FilledButton.styleFrom(
                       padding: const EdgeInsets.symmetric(vertical: 14),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),

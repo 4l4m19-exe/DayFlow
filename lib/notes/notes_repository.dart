@@ -12,6 +12,85 @@ import 'notes_models.dart';
 ///   so syncing one element never blindly wipes another element on the board).
 /// - Private Supabase Storage (`note_assets` bucket) for images, covers, and audio
 ///   with local file staging, upload status tracking, retry queue, and cached signed URLs.
+/// Shared offline-first connectivity tracker & circuit breaker for DayFlow.
+/// Prevents 20-30s socket hangs when offline and triggers automatic Supabase sync on reconnect.
+class DayFlowConnectivity {
+  static final ValueNotifier<bool> isOnline = ValueNotifier<bool>(true);
+  static final ValueNotifier<bool> isSyncing = ValueNotifier<bool>(false);
+  static final ValueNotifier<int> syncRevision = ValueNotifier<int>(0);
+  static DateTime? _lastOfflineAt;
+  static Future<bool>? _refreshInFlight;
+
+  static bool isJwtExpiredError(Object e) {
+    final msg = '$e'.toLowerCase();
+    return msg.contains('pgrst303') || msg.contains('jwt expired') || msg.contains('invalid jwt');
+  }
+
+  /// Refreshes the auth token automatically when expired or within 60s of expiry.
+  static Future<bool> ensureFreshSession({bool force = false}) async {
+    final auth = Supabase.instance.client.auth;
+    final session = auth.currentSession;
+    if (session == null) return false;
+    final expiresAt = session.expiresAt;
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final needsRefresh = force || (expiresAt != null && expiresAt <= nowSec + 60);
+    if (!needsRefresh) return true;
+    if (_refreshInFlight != null) return _refreshInFlight!;
+    final future = () async {
+      try {
+        final res = await auth.refreshSession().timeout(const Duration(seconds: 4));
+        return res.session != null;
+      } catch (_) {
+        return false;
+      } finally {
+        _refreshInFlight = null;
+      }
+    }();
+    _refreshInFlight = future;
+    return future;
+  }
+
+  static bool get shouldSkipNetwork {
+    if (isOnline.value) return false;
+    final at = _lastOfflineAt;
+    if (at != null && DateTime.now().difference(at).inSeconds > 8) {
+      return false;
+    }
+    return true;
+  }
+
+  static void notifySynced() {
+    syncRevision.value++;
+  }
+
+  static void markOffline() {
+    _lastOfflineAt = DateTime.now();
+    if (isOnline.value) isOnline.value = false;
+  }
+
+  static void markOnline() {
+    _lastOfflineAt = null;
+    if (!isOnline.value) isOnline.value = true;
+  }
+
+  static Future<bool> probeInternet() async {
+    try {
+      final res = await InternetAddress.lookup('ztsakevvrbualqitanjd.supabase.co')
+          .timeout(const Duration(seconds: 3));
+      final ok = res.isNotEmpty && res.first.rawAddress.isNotEmpty;
+      if (ok) {
+        markOnline();
+      } else {
+        markOffline();
+      }
+      return ok;
+    } catch (_) {
+      markOffline();
+      return false;
+    }
+  }
+}
+
 class NotesRepository {
   NotesRepository._();
 
@@ -24,6 +103,7 @@ class NotesRepository {
 
   static final Map<String, ({String url, DateTime expiresAt})> _signedUrlCache = {};
   static bool _isFlushing = false;
+  static Future<void> Function()? onCountdownAlertsChanged;
   static Completer<void>? _flushCompleter;
   static Future<void> _writeGate = Future<void>.value();
 
@@ -83,6 +163,7 @@ class NotesRepository {
   }
 
   static bool _isSchemaOrPermissionError(Object e) {
+    if (DayFlowConnectivity.isJwtExpiredError(e)) return false;
     final msg = '$e'.toLowerCase();
     return msg.contains('pgrst') || msg.contains('relation') || msg.contains('column') || msg.contains('permission denied');
   }
@@ -90,8 +171,20 @@ class NotesRepository {
   /// Fetches all visual note boards for the current user (cache-first fallback when offline).
   static Future<List<NoteBoard>> fetchBoards() async {
     final uid = _uid();
+    if (DayFlowConnectivity.shouldSkipNetwork) {
+      final cached = await _readJsonList(_boardsKey(uid));
+      cached.sort((a, b) => '${b['updated_at']}'.compareTo('${a['updated_at']}'));
+      return cached.map(NoteBoard.fromRow).toList();
+    }
     try {
-      final res = await _db.from('note_boards').select().eq('user_id', uid).order('updated_at', ascending: false);
+      await DayFlowConnectivity.ensureFreshSession();
+      final res = await _db
+          .from('note_boards')
+          .select()
+          .eq('user_id', uid)
+          .order('updated_at', ascending: false)
+          .timeout(const Duration(milliseconds: 2500));
+      DayFlowConnectivity.markOnline();
       var rows = (res as List).whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList();
       final queue = await _readJsonList(_queueKey(uid));
       for (final op in queue.where((q) => q['table'] == 'note_boards')) {
@@ -105,7 +198,28 @@ class NotesRepository {
       await _writeJsonList(_boardsKey(uid), rows);
       return rows.map(NoteBoard.fromRow).toList();
     } catch (e) {
+      if (DayFlowConnectivity.isJwtExpiredError(e)) {
+        final refreshed = await DayFlowConnectivity.ensureFreshSession(force: true);
+        if (refreshed) {
+          try {
+            final res = await _db
+                .from('note_boards')
+                .select()
+                .eq('user_id', uid)
+                .order('updated_at', ascending: false)
+                .timeout(const Duration(milliseconds: 2500));
+            DayFlowConnectivity.markOnline();
+            final rows = (res as List).whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList();
+            await _writeJsonList(_boardsKey(uid), rows);
+            return rows.map(NoteBoard.fromRow).toList();
+          } catch (_) {}
+        }
+        final cached = await _readJsonList(_boardsKey(uid));
+        cached.sort((a, b) => '${b['updated_at']}'.compareTo('${a['updated_at']}'));
+        return cached.map(NoteBoard.fromRow).toList();
+      }
       if (_isSchemaOrPermissionError(e)) rethrow;
+      DayFlowConnectivity.markOffline();
       final cached = await _readJsonList(_boardsKey(uid));
       cached.sort((a, b) => '${b['updated_at']}'.compareTo('${a['updated_at']}'));
       return cached.map(NoteBoard.fromRow).toList();
@@ -115,8 +229,20 @@ class NotesRepository {
   /// Fetches all elements for a single note board (offline-first).
   static Future<List<NoteElement>> fetchElements(String noteId) async {
     final uid = _uid();
+    if (DayFlowConnectivity.shouldSkipNetwork) {
+      final cached = await _readJsonList(_elementsKey(uid, noteId));
+      cached.sort((a, b) => ((a['z_index'] as num?)?.toInt() ?? 0).compareTo((b['z_index'] as num?)?.toInt() ?? 0));
+      return cached.map(NoteElement.fromRow).toList();
+    }
     try {
-      final res = await _db.from('note_elements').select().eq('user_id', uid).eq('note_id', noteId).order('z_index', ascending: true);
+      final res = await _db
+          .from('note_elements')
+          .select()
+          .eq('user_id', uid)
+          .eq('note_id', noteId)
+          .order('z_index', ascending: true)
+          .timeout(const Duration(milliseconds: 2500));
+      DayFlowConnectivity.markOnline();
       var rows = (res as List).whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList();
       final queue = await _readJsonList(_queueKey(uid));
       for (final op in queue.where((q) => q['table'] == 'note_elements' && '${q['note_id']}' == noteId)) {
@@ -131,6 +257,7 @@ class NotesRepository {
       return rows.map(NoteElement.fromRow).toList();
     } catch (e) {
       if (_isSchemaOrPermissionError(e)) rethrow;
+      DayFlowConnectivity.markOffline();
       final cached = await _readJsonList(_elementsKey(uid, noteId));
       cached.sort((a, b) => ((a['z_index'] as num?)?.toInt() ?? 0).compareTo((b['z_index'] as num?)?.toInt() ?? 0));
       return cached.map(NoteElement.fromRow).toList();
@@ -141,8 +268,23 @@ class NotesRepository {
   static Future<Map<String, List<NoteElement>>> fetchAllElementsByBoard() async {
     final uid = _uid();
     final map = <String, List<NoteElement>>{};
+    if (DayFlowConnectivity.shouldSkipNetwork) {
+      final boards = await _readJsonList(_boardsKey(uid));
+      for (final b in boards) {
+        final nid = '${b['id']}';
+        final cached = await _readJsonList(_elementsKey(uid, nid));
+        map[nid] = cached.map(NoteElement.fromRow).toList();
+      }
+      return map;
+    }
     try {
-      final res = await _db.from('note_elements').select().eq('user_id', uid).order('z_index', ascending: true);
+      final res = await _db
+          .from('note_elements')
+          .select()
+          .eq('user_id', uid)
+          .order('z_index', ascending: true)
+          .timeout(const Duration(milliseconds: 2500));
+      DayFlowConnectivity.markOnline();
       final rows = (res as List).whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList();
       final queue = await _readJsonList(_queueKey(uid));
       for (final op in queue.where((q) => q['table'] == 'note_elements')) {
@@ -235,26 +377,35 @@ class NotesRepository {
       await _writeJsonList(_uploadKey(uid), uploads);
     });
 
-    // Collect any remote asset paths in Supabase before deleting the board
-    try {
-      final remoteAssets = await _db.from('note_assets').select('storage_path').eq('user_id', uid).eq('note_id', noteId);
-      for (final row in (remoteAssets as List).whereType<Map>()) {
-        final sp = row['storage_path']?.toString();
-        if (sp != null && sp.isNotEmpty) storagePaths.add(sp);
-      }
-    } catch (_) {}
-
-    await _removeStoragePaths(storagePaths);
-
-    // Delete directly on Supabase immediately; only queue if offline
-    try {
-      await _db.from('note_assets').delete().eq('note_id', noteId).eq('user_id', uid);
-      await _db.from('note_elements').delete().eq('note_id', noteId).eq('user_id', uid);
-      await _db.from('note_boards').delete().eq('id', noteId).eq('user_id', uid);
-    } catch (e) {
-      debugPrint('Board delete queued for offline sync ($noteId): $e');
+    if (DayFlowConnectivity.shouldSkipNetwork) {
       await _enqueueOp(uid, {'action': 'delete', 'table': 'note_boards', 'id': noteId});
+      return;
     }
+    // Fire cloud deletion in background so UI never stalls or shows a loading spinner on delete!
+    unawaited(() async {
+      try {
+        final remoteAssets = await _db
+            .from('note_assets')
+            .select('storage_path')
+            .eq('user_id', uid)
+            .eq('note_id', noteId)
+            .timeout(const Duration(milliseconds: 2500));
+        for (final row in (remoteAssets as List).whereType<Map>()) {
+          final sp = row['storage_path']?.toString();
+          if (sp != null && sp.isNotEmpty) storagePaths.add(sp);
+        }
+      } catch (_) {}
+      await _removeStoragePaths(storagePaths);
+      try {
+        await _db.from('note_assets').delete().eq('note_id', noteId).eq('user_id', uid).timeout(const Duration(milliseconds: 2500));
+        await _db.from('note_elements').delete().eq('note_id', noteId).eq('user_id', uid).timeout(const Duration(milliseconds: 2500));
+        await _db.from('note_boards').delete().eq('id', noteId).eq('user_id', uid).timeout(const Duration(milliseconds: 2500));
+      } catch (e) {
+        DayFlowConnectivity.markOffline();
+        debugPrint('Board delete queued for offline sync ($noteId): $e');
+        await _enqueueOp(uid, {'action': 'delete', 'table': 'note_boards', 'id': noteId});
+      }
+    }());
   }
 
   static Future<NoteBoard> duplicateBoard(NoteBoard source) async {
@@ -333,6 +484,7 @@ class NotesRepository {
       queue.removeWhere((q) => q['table'] == 'note_elements' && '${q['id']}' == elementId);
       await _writeJsonList(_queueKey(uid), queue);
     });
+    if (onCountdownAlertsChanged != null) unawaited(onCountdownAlertsChanged!());
     if (storagePath != null && storagePath!.isNotEmpty) {
       await _removeStoragePaths([storagePath!]);
     }
@@ -374,16 +526,27 @@ class NotesRepository {
       await _enqueueOp(uid, {'action': 'upsert', 'table': 'note_elements', 'id': row['id'], 'note_id': updatedBoard.id, 'row': row});
     }
     for (final delId in deletedElementIds) {
+      if (DayFlowConnectivity.shouldSkipNetwork) {
+        await _enqueueOp(uid, {'action': 'delete', 'table': 'note_elements', 'id': delId, 'note_id': updatedBoard.id});
+        continue;
+      }
       try {
-        final assets = await _db.from('note_assets').select('storage_path').eq('user_id', uid).eq('element_id', delId);
+        final assets = await _db
+            .from('note_assets')
+            .select('storage_path')
+            .eq('user_id', uid)
+            .eq('element_id', delId)
+            .timeout(const Duration(milliseconds: 2500));
         final paths = (assets as List).whereType<Map>().map((m) => '${m['storage_path'] ?? ''}').where((s) => s.isNotEmpty);
         await _removeStoragePaths(paths);
-        await _db.from('note_assets').delete().eq('element_id', delId).eq('user_id', uid);
-        await _db.from('note_elements').delete().eq('id', delId).eq('user_id', uid);
+        await _db.from('note_assets').delete().eq('element_id', delId).eq('user_id', uid).timeout(const Duration(milliseconds: 2500));
+        await _db.from('note_elements').delete().eq('id', delId).eq('user_id', uid).timeout(const Duration(milliseconds: 2500));
       } catch (_) {
+        DayFlowConnectivity.markOffline();
         await _enqueueOp(uid, {'action': 'delete', 'table': 'note_elements', 'id': delId, 'note_id': updatedBoard.id});
       }
     }
+    if (DayFlowConnectivity.shouldSkipNetwork) return false;
     return flushPending();
   }
 
@@ -520,6 +683,21 @@ class NotesRepository {
 
   /// Flushes pending note DB operations and queued media uploads.
   /// Returns true if all queued operations synced cleanly, false if some remain queued.
+  static int _opSortPriority(Map<String, dynamic> op) {
+    final table = '${op['table']}';
+    final action = '${op['action']}';
+    if (action == 'upsert' && table == 'note_boards') return 0;
+    if (action == 'upsert' && table == 'note_elements') return 1;
+    if (action == 'delete' && table == 'note_elements') return 2;
+    if (action == 'delete' && table == 'note_boards') return 3;
+    return 4;
+  }
+
+  static bool _isPermanentSyncError(Object e) {
+    final msg = '$e'.toLowerCase();
+    return msg.contains('22p02') || msg.contains('pgrst204') || msg.contains('42703') || msg.contains('42p01') || msg.contains('23502');
+  }
+
   static Future<bool> flushPending() async {
     final uid = _maybeUid;
     if (uid == null) return true;
@@ -530,25 +708,80 @@ class NotesRepository {
     _isFlushing = true;
     final done = Completer<void>();
     _flushCompleter = done;
+    var syncedAny = false;
     try {
-      // 1. Flush DB operations (boards before elements)
-      final queue = await _readJsonList(_queueKey(uid));
-      if (queue.isNotEmpty) {
+      await DayFlowConnectivity.ensureFreshSession();
+
+      // 1. Flush DB operations in strict dependency order (boards upserts before elements)
+      final rawQueue = await _readJsonList(_queueKey(uid));
+      if (rawQueue.isNotEmpty) {
+        final snapshotIds = rawQueue.map((q) => '${q['queue_id']}').toSet();
+        final queue = List<Map<String, dynamic>>.from(rawQueue)
+          ..sort((a, b) => _opSortPriority(a).compareTo(_opSortPriority(b)));
         final remaining = <Map<String, dynamic>>[];
-        final snapshotIds = queue.map((q) => '${q['queue_id']}').toSet();
-        for (var i = 0; i < queue.length; i++) {
-          final op = queue[i];
+
+        Future<void> execOp(Map<String, dynamic> op) async {
           final table = '${op['table']}';
           final action = '${op['action']}';
           final id = '${op['id']}';
+          if (action == 'upsert' && op['row'] is Map) {
+            final row = Map<String, dynamic>.from(op['row'] as Map);
+            row['user_id'] = uid;
+            await _db.from(table).upsert(row, onConflict: 'id').timeout(const Duration(seconds: 6));
+          } else if (action == 'delete') {
+            await _db.from(table).delete().eq('id', id).eq('user_id', uid).timeout(const Duration(seconds: 6));
+          }
+        }
+
+        for (var i = 0; i < queue.length; i++) {
+          final op = queue[i];
+          final table = '${op['table']}';
+          final id = '${op['id']}';
           try {
-            if (action == 'upsert' && op['row'] is Map) {
-              await _db.from(table).upsert(Map<String, dynamic>.from(op['row'] as Map), onConflict: 'id');
-            } else if (action == 'delete') {
-              await _db.from(table).delete().eq('id', id).eq('user_id', uid);
-            }
+            await execOp(op);
+            DayFlowConnectivity.markOnline();
+            syncedAny = true;
           } catch (e) {
+            final msg = '$e'.toLowerCase();
+            if (DayFlowConnectivity.isJwtExpiredError(e)) {
+              final refreshed = await DayFlowConnectivity.ensureFreshSession(force: true);
+              if (refreshed) {
+                try {
+                  await execOp(op);
+                  DayFlowConnectivity.markOnline();
+                  syncedAny = true;
+                  continue;
+                } catch (_) {}
+              }
+              remaining.addAll(queue.skip(i));
+              break;
+            }
+            // Foreign key 23503: element references a parent board not yet on server — heal from local cache or drop orphan
+            if (msg.contains('23503') && table == 'note_elements') {
+              final noteId = '${op['note_id'] ?? (op['row'] is Map ? (op['row'] as Map)['note_id'] : '')}';
+              final localBoards = await _readJsonList(_boardsKey(uid));
+              final parentBoard = localBoards.where((b) => '${b['id']}' == noteId).toList();
+              if (parentBoard.isNotEmpty) {
+                try {
+                  final bRow = Map<String, dynamic>.from(parentBoard.first)..['user_id'] = uid;
+                  await _db.from('note_boards').upsert(bRow, onConflict: 'id').timeout(const Duration(seconds: 6));
+                  await execOp(op);
+                  DayFlowConnectivity.markOnline();
+                  syncedAny = true;
+                  continue;
+                } catch (_) {}
+              } else {
+                // Parent board no longer exists locally — drop stale orphan op so it never blocks the queue
+                debugPrint('Dropping orphaned note_elements sync op ($id) for deleted board $noteId');
+                continue;
+              }
+            }
+            if (_isPermanentSyncError(e)) {
+              debugPrint('Dropping non-retryable notes sync op ($table/$id): $e');
+              continue;
+            }
             debugPrint('Notes sync paused at $table/$id: $e');
+            DayFlowConnectivity.markOffline();
             remaining.addAll(queue.skip(i));
             break;
           }
@@ -560,29 +793,64 @@ class NotesRepository {
         });
       }
 
-      // 2. Flush pending media uploads
+      // 2. Flush pending media uploads (with 23503 parent-board self-heal & orphan cleanup)
       final uploads = await _readJsonList(_uploadKey(uid));
       if (uploads.isNotEmpty) {
+        final localBoards = await _readJsonList(_boardsKey(uid));
         final remainingUploads = <Map<String, dynamic>>[];
         for (final job in uploads) {
           final file = File('${job['local_path']}');
           if (!await file.exists()) continue;
+          final assetMap = job['asset_row'] is Map ? Map<String, dynamic>.from(job['asset_row'] as Map) : null;
+          final jobNoteId = '${assetMap?['note_id'] ?? job['note_id'] ?? ''}';
+          // If the parent board was deleted locally, drop this orphaned upload immediately
+          if (jobNoteId.isNotEmpty && !localBoards.any((b) => '${b['id']}' == jobNoteId)) {
+            debugPrint('Dropping orphaned media upload for deleted board $jobNoteId');
+            continue;
+          }
           try {
             await _db.storage.from(storageBucket).upload(
                   '${job['storage_path']}',
                   file,
                   fileOptions: FileOptions(contentType: '${job['mime_type'] ?? 'application/octet-stream'}', upsert: true),
-                );
-            if (job['asset_row'] is Map) {
-              await _db.from('note_assets').upsert(Map<String, dynamic>.from(job['asset_row'] as Map), onConflict: 'id');
+                ).timeout(const Duration(seconds: 15));
+            if (assetMap != null) {
+              assetMap['user_id'] = uid;
+              await _db.from('note_assets').upsert(assetMap, onConflict: 'id').timeout(const Duration(seconds: 6));
             }
+            syncedAny = true;
           } catch (e) {
+            final msg = '$e'.toLowerCase();
+            if (msg.contains('23503') && jobNoteId.isNotEmpty) {
+              final parent = localBoards.where((b) => '${b['id']}' == jobNoteId).toList();
+              if (parent.isNotEmpty && assetMap != null) {
+                try {
+                  final bRow = Map<String, dynamic>.from(parent.first)..['user_id'] = uid;
+                  await _db.from('note_boards').upsert(bRow, onConflict: 'id').timeout(const Duration(seconds: 6));
+                  assetMap['user_id'] = uid;
+                  await _db.from('note_assets').upsert(assetMap, onConflict: 'id').timeout(const Duration(seconds: 6));
+                  syncedAny = true;
+                  continue;
+                } catch (_) {}
+              } else {
+                debugPrint('Dropping orphaned note_assets upload ($jobNoteId): parent board gone');
+                continue;
+              }
+            }
+            if (_isPermanentSyncError(e)) {
+              debugPrint('Dropping non-retryable media upload: $e');
+              continue;
+            }
+            debugPrint('Notes media upload retry deferred: $e');
             remainingUploads.add(job);
           }
         }
         await _serialized(() async {
           await _writeJsonList(_uploadKey(uid), remainingUploads);
         });
+      }
+      if (syncedAny) {
+        DayFlowConnectivity.notifySynced();
       }
       return (await pendingCount()) == 0;
     } finally {
@@ -600,6 +868,25 @@ class NotesRepository {
     return dbOps.length + uploads.length;
   }
 
+  static Future<Set<String>> pendingBoardIds() async {
+    final uid = _maybeUid;
+    if (uid == null) return <String>{};
+    final result = <String>{};
+    final q = await _readJsonList(_queueKey(uid));
+    for (final op in q) {
+      if (op['table'] == 'note_boards' && op['id'] != null) {
+        result.add('${op['id']}');
+      } else if (op['table'] == 'note_elements' && op['note_id'] != null) {
+        result.add('${op['note_id']}');
+      }
+    }
+    final u = await _readJsonList(_uploadKey(uid));
+    for (final up in u) {
+      if (up['note_id'] != null) result.add('${up['note_id']}');
+    }
+    return result;
+  }
+
   static Future<void> clearLocalNotesCache(String uid) async {
     final prefs = await _prefs();
     final boards = await _readJsonList(_boardsKey(uid));
@@ -613,47 +900,99 @@ class NotesRepository {
     _signedUrlCache.clear();
   }
 
-  /// Export Notes tables for DayFlow JSON backup.
+  /// Export Notes tables for Day Flow JSON backup (works both online & offline).
   static Future<Map<String, dynamic>> exportForBackup() async {
     final uid = _uid();
-    await flushPending();
-    try {
-      final boards = await _db.from('note_boards').select().eq('user_id', uid);
-      final elements = await _db.from('note_elements').select().eq('user_id', uid);
-      final assets = await _db.from('note_assets').select().eq('user_id', uid);
-      return <String, dynamic>{
-        'note_boards': boards,
-        'note_elements': elements,
-        'note_assets': assets,
-      };
-    } catch (_) {
-      return const <String, dynamic>{'note_boards': [], 'note_elements': [], 'note_assets': []};
+    if (!DayFlowConnectivity.shouldSkipNetwork) {
+      try {
+        await flushPending();
+        await DayFlowConnectivity.ensureFreshSession();
+        final boards = await _db.from('note_boards').select().eq('user_id', uid).timeout(const Duration(seconds: 4));
+        final elements = await _db.from('note_elements').select().eq('user_id', uid).timeout(const Duration(seconds: 4));
+        final assets = await _db.from('note_assets').select().eq('user_id', uid).timeout(const Duration(seconds: 4));
+        return <String, dynamic>{
+          'note_boards': boards,
+          'note_elements': elements,
+          'note_assets': assets,
+        };
+      } catch (_) {}
     }
+    // Offline fallback: export directly from local cached boards & elements!
+    final cachedBoards = await _readJsonList(_boardsKey(uid));
+    final cachedElements = <Map<String, dynamic>>[];
+    for (final b in cachedBoards) {
+      final nid = '${b['id']}';
+      cachedElements.addAll(await _readJsonList(_elementsKey(uid, nid)));
+    }
+    final cachedAssets = await _readJsonList(_assetsKey(uid));
+    return <String, dynamic>{
+      'note_boards': cachedBoards,
+      'note_elements': cachedElements,
+      'note_assets': cachedAssets,
+    };
   }
 
-  /// Merge-restores Notes from a DayFlow JSON backup (preserves compatibility with older backups).
+  /// Merge-restores Notes from a Day Flow JSON backup into BOTH local cache and cloud (works offline & online).
   static Future<({int restored, int skipped})> restoreFromBackup(Map<String, dynamic> decoded) async {
     final uid = _uid();
     var restored = 0;
     var skipped = 0;
-    for (final table in const ['note_boards', 'note_elements', 'note_assets']) {
-      final list = decoded[table];
-      if (list is! List) continue;
-      for (final raw in list) {
-        if (raw is! Map) {
-          skipped++;
-          continue;
+    final boards = await _readJsonList(_boardsKey(uid));
+    final elementsByBoard = <String, List<Map<String, dynamic>>>{};
+
+    final rawBoards = decoded['note_boards'];
+    if (rawBoards is List) {
+      for (final raw in rawBoards) {
+        if (raw is! Map) { skipped++; continue; }
+        final row = Map<String, dynamic>.from(raw)..['user_id'] = uid;
+        if (row['id'] == null || '${row['id']}'.isEmpty) { skipped++; continue; }
+        boards.removeWhere((b) => '${b['id']}' == '${row['id']}');
+        boards.add(row);
+        await _enqueueOp(uid, {'action': 'upsert', 'table': 'note_boards', 'id': row['id'], 'row': row});
+        restored++;
+      }
+      await _writeJsonList(_boardsKey(uid), boards);
+    }
+
+    final rawElements = decoded['note_elements'];
+    if (rawElements is List) {
+      for (final raw in rawElements) {
+        if (raw is! Map) { skipped++; continue; }
+        final row = Map<String, dynamic>.from(raw)..['user_id'] = uid;
+        final nid = '${row['note_id'] ?? ''}';
+        if (row['id'] == null || nid.isEmpty) { skipped++; continue; }
+        elementsByBoard.putIfAbsent(nid, () => <Map<String, dynamic>>[]).add(row);
+        await _enqueueOp(uid, {'action': 'upsert', 'table': 'note_elements', 'id': row['id'], 'note_id': nid, 'row': row});
+        restored++;
+      }
+      for (final entry in elementsByBoard.entries) {
+        final existing = await _readJsonList(_elementsKey(uid, entry.key));
+        for (final row in entry.value) {
+          existing.removeWhere((e) => '${e['id']}' == '${row['id']}');
+          existing.add(row);
         }
-        final row = Map<String, dynamic>.from(raw);
-        row['user_id'] = uid;
+        await _writeJsonList(_elementsKey(uid, entry.key), existing);
+      }
+    }
+
+    final rawAssets = decoded['note_assets'];
+    if (rawAssets is List) {
+      for (final raw in rawAssets) {
+        if (raw is! Map) { skipped++; continue; }
+        final row = Map<String, dynamic>.from(raw)..['user_id'] = uid;
         try {
-          await _db.from(table).upsert(row, onConflict: 'id');
+          if (!DayFlowConnectivity.shouldSkipNetwork) {
+            await _db.from('note_assets').upsert(row, onConflict: 'id').timeout(const Duration(seconds: 4));
+          }
           restored++;
-        } catch (e) {
+        } catch (_) {
           skipped++;
-          debugPrint('Skipped notes backup row in $table: $e');
         }
       }
+    }
+
+    if (!DayFlowConnectivity.shouldSkipNetwork) {
+      await flushPending();
     }
     return (restored: restored, skipped: skipped);
   }

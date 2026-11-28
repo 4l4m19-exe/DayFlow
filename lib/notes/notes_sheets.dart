@@ -33,6 +33,7 @@ const noteInkColors = <int>[
 /// Central Add Element bottom sheet.
 Future<String?> showAddNoteElementSheet(BuildContext context) => showModalBottomSheet<String>(
       context: context,
+      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       showDragHandle: true,
       isScrollControlled: true,
       builder: (ctx) {

@@ -1,6 +1,172 @@
 import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+/// Shared tactile + subtle click-sound feedback used across Day Flow.
+class DayFlowFeedback {
+  DayFlowFeedback._();
+
+  static void tap() {
+    HapticFeedback.selectionClick();
+  }
+
+  static void confirm() {
+    HapticFeedback.lightImpact();
+    SystemSound.play(SystemSoundType.click);
+  }
+
+  static void complete() {
+    HapticFeedback.mediumImpact();
+    SystemSound.play(SystemSoundType.click);
+  }
+
+  static void hold() {
+    HapticFeedback.heavyImpact();
+  }
+}
+
+/// Shared, brief timing for modal sheets, respecting the system reduce-motion setting.
+class DayFlowMotion {
+  DayFlowMotion._();
+
+  static AnimationStyle sheetAnimation(BuildContext context) => MediaQuery.of(context).disableAnimations
+      ? AnimationStyle.noAnimation
+      : const AnimationStyle(
+          duration: Duration(milliseconds: 240),
+          reverseDuration: Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
+          reverseCurve: Curves.easeInCubic,
+        );
+}
+
+/// Subtle, refined press-scale wrapper (1.0 -> 0.972, 110ms easeOutCubic) for cards & action tiles.
+class DayFlowPressable extends StatefulWidget {
+  final Widget child;
+  final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+  final double pressedScale;
+  final bool haptic;
+
+  const DayFlowPressable({
+    super.key,
+    required this.child,
+    this.onTap,
+    this.onLongPress,
+    this.pressedScale = 0.974,
+    this.haptic = true,
+  });
+
+  @override
+  State<DayFlowPressable> createState() => _DayFlowPressableState();
+}
+
+class _DayFlowPressableState extends State<DayFlowPressable> {
+  bool _pressed = false;
+
+  void _setPressed(bool v) {
+    if (_pressed != v && mounted) setState(() => _pressed = v);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reduceMotion = MediaQuery.of(context).disableAnimations;
+    return Listener(
+      onPointerDown: (_) => _setPressed(true),
+      onPointerUp: (_) => _setPressed(false),
+      onPointerCancel: (_) => _setPressed(false),
+      child: AnimatedScale(
+        scale: !reduceMotion && _pressed ? widget.pressedScale : 1.0,
+        duration: const Duration(milliseconds: 110),
+        curve: Curves.easeOutCubic,
+        child: GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onTap: widget.onTap == null
+              ? null
+              : () {
+                  if (widget.haptic) DayFlowFeedback.tap();
+                  widget.onTap!();
+                },
+          onLongPress: widget.onLongPress == null
+              ? null
+              : () {
+                  if (widget.haptic) DayFlowFeedback.hold();
+                  widget.onLongPress!();
+                },
+          child: widget.child,
+        ),
+      ),
+    );
+  }
+}
+
+/// Smooth, visible pop-in + upward slide entrance for cards, list items, and sheets.
+class DayFlowEnter extends StatefulWidget {
+  final Widget child;
+  final int index;
+  final Duration duration;
+  final double slideY;
+  final double startScale;
+
+  const DayFlowEnter({
+    super.key,
+    required this.child,
+    this.index = 0,
+    this.duration = const Duration(milliseconds: 280),
+    this.slideY = 18.0,
+    this.startScale = 0.955,
+  });
+
+  @override
+  State<DayFlowEnter> createState() => _DayFlowEnterState();
+}
+
+class _DayFlowEnterState extends State<DayFlowEnter> with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+  late final Animation<double> _curved;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(vsync: this, duration: widget.duration);
+    _curved = CurvedAnimation(parent: _ctrl, curve: Curves.easeOutCubic);
+    final delayMs = (widget.index.clamp(0, 6)) * 32;
+    if (delayMs == 0) {
+      _ctrl.forward();
+    } else {
+      Future<void>.delayed(Duration(milliseconds: delayMs), () {
+        if (mounted) _ctrl.forward();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (MediaQuery.of(context).disableAnimations) return widget.child;
+    return AnimatedBuilder(
+      animation: _curved,
+      child: widget.child,
+      builder: (context, child) {
+        final t = _curved.value;
+        final scale = widget.startScale + (1.0 - widget.startScale) * t;
+        final dy = widget.slideY * (1.0 - t);
+        return Opacity(
+          opacity: t.clamp(0.0, 1.0),
+          child: Transform.translate(
+            offset: Offset(0, dy),
+            child: Transform.scale(scale: scale, child: child),
+          ),
+        );
+      },
+    );
+  }
+}
 
 /// All supported element types on a DayFlow visual note canvas.
 enum NoteElementType {
@@ -506,21 +672,58 @@ class NoteElement {
     );
   }
 
-  /// Extracts searchable plain text from any element type for Notes homepage search.
+  /// Extracts searchable plain text from any element type for Notes homepage & in-canvas search.
   String searchableText() {
     final buf = StringBuffer();
     void add(dynamic v) {
-      if (v != null && '$v'.trim().isNotEmpty) buf.write(' $v');
+      if (v == null) return;
+      final s = '$v'.trim();
+      if (s.isNotEmpty) buf.write(' $s');
     }
-    add(data['heading']);
-    add(data['text']);
-    add(data['caption']);
-    add(data['title']);
-    add(data['url']);
-    add(data['label']);
+    for (final key in const [
+      'heading',
+      'text',
+      'caption',
+      'title',
+      'subtitle',
+      'description',
+      'body',
+      'notes',
+      'url',
+      'domain',
+      'channel',
+      'label',
+      'fileName',
+      'file_name',
+    ]) {
+      add(data[key]);
+    }
+    if (data['headers'] is List) {
+      for (final h in data['headers'] as List) {
+        add(h);
+      }
+    }
+    if (data['columns'] is List) {
+      for (final c in data['columns'] as List) {
+        add(c);
+      }
+    }
     if (data['checklist'] is List) {
       for (final item in data['checklist'] as List) {
-        if (item is Map) add(item['text']);
+        if (item is Map) {
+          add(item['text']);
+        } else {
+          add(item);
+        }
+      }
+    }
+    if (data['items'] is List) {
+      for (final item in data['items'] as List) {
+        if (item is Map) {
+          add(item['text'] ?? item['title'] ?? item['label']);
+        } else {
+          add(item);
+        }
       }
     }
     if (data['rows'] is List) {
@@ -529,6 +732,8 @@ class NoteElement {
           for (final cell in r) {
             add(cell);
           }
+        } else {
+          add(r);
         }
       }
     }

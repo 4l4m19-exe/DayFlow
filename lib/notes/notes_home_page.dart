@@ -17,6 +17,7 @@ class NotesHomePageState extends State<NotesHomePage> {
   String? _error;
   List<NoteBoard> _boards = <NoteBoard>[];
   Map<String, List<NoteElement>> _elementsByBoard = <String, List<NoteElement>>{};
+  Set<String> _pendingBoardIds = <String>{};
   final TextEditingController _searchCtrl = TextEditingController();
 
   String _selectedFolder = 'All';
@@ -28,11 +29,19 @@ class NotesHomePageState extends State<NotesHomePage> {
   @override
   void initState() {
     super.initState();
+    DayFlowConnectivity.syncRevision.addListener(_onSynced);
     load();
   }
 
+  void _onSynced() {
+    if (mounted) load();
+  }
+
+  Future<void> createNewNote() => _createOrEditBoard();
+
   @override
   void dispose() {
+    DayFlowConnectivity.syncRevision.removeListener(_onSynced);
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -42,11 +51,13 @@ class NotesHomePageState extends State<NotesHomePage> {
       final results = await Future.wait<dynamic>([
         NotesRepository.fetchBoards(),
         NotesRepository.fetchAllElementsByBoard(),
+        NotesRepository.pendingBoardIds(),
       ]);
       if (!mounted) return;
       setState(() {
         _boards = results[0] as List<NoteBoard>;
         _elementsByBoard = results[1] as Map<String, List<NoteElement>>;
+        _pendingBoardIds = results[2] as Set<String>;
         _loading = false;
         _error = null;
       });
@@ -54,14 +65,23 @@ class NotesHomePageState extends State<NotesHomePage> {
       if (mounted) {
         setState(() {
           _loading = false;
-          _error = 'Notes tables are not ready yet. Run the Notes SQL migration in Supabase.\nDetails: $e';
+          _error = 'Could not load your notes right now. Please check your connection and try again.';
         });
       }
     }
   }
 
   Future<void> _openBoard(NoteBoard board) async {
-    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => NoteCanvasPage(initialBoard: board)));
+    final activeQuery = _searchCtrl.text.trim();
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => NoteCanvasPage(
+          initialBoard: board,
+          initialSearchQuery: activeQuery.isEmpty ? null : activeQuery,
+        ),
+      ),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 220));
     if (mounted) await load();
   }
 
@@ -71,6 +91,7 @@ class NotesHomePageState extends State<NotesHomePage> {
 
     final saved = await showModalBottomSheet<NoteBoard>(
       context: context,
+      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
@@ -108,6 +129,7 @@ class NotesHomePageState extends State<NotesHomePage> {
   Future<void> _deleteBoard(NoteBoard board) async {
     final ok = await showModalBottomSheet<bool>(
       context: context,
+      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       showDragHandle: true,
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       builder: (ctx) {
@@ -137,7 +159,7 @@ class NotesHomePageState extends State<NotesHomePage> {
                         children: [
                           const Text('Delete note?', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w900)),
                           Text(
-                            'This action cannot be undone',
+                            board.folder,
                             style: TextStyle(fontSize: 12.5, color: scheme.onSurface.withValues(alpha: .6)),
                           ),
                         ],
@@ -155,7 +177,7 @@ class NotesHomePageState extends State<NotesHomePage> {
                     border: Border.all(color: scheme.onSurface.withValues(alpha: .10)),
                   ),
                   child: Text(
-                    '“${board.title}” and all its canvas items and media will be permanently removed from this device and Supabase.',
+                    'Delete “${board.title}”? You can\'''t undo this.',
                     style: TextStyle(fontSize: 13.5, height: 1.4, color: scheme.onSurface.withValues(alpha: .85)),
                   ),
                 ),
@@ -195,14 +217,30 @@ class NotesHomePageState extends State<NotesHomePage> {
       },
     );
     if (ok != true) return;
-    await NotesRepository.deleteBoard(board.id);
-    await load();
-    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Deleted “${board.title}”.')));
+    DayFlowFeedback.confirm();
+    // Remove optimistically from UI in 0ms!
+    setState(() {
+      _boards.removeWhere((b) => b.id == board.id);
+      _elementsByBoard.remove(board.id);
+      _pendingBoardIds.remove(board.id);
+    });
+    if (mounted) {
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      messenger?.clearSnackBars();
+      final ctrl = messenger?.showSnackBar(
+        SnackBar(content: Text('Deleted “${board.title}”.'), duration: const Duration(seconds: 2)),
+      );
+      Future<void>.delayed(const Duration(seconds: 2), () {
+        try { ctrl?.close(); } catch (_) {}
+      });
+    }
+    NotesRepository.deleteBoard(board.id);
   }
 
   Future<void> _openSortFilterSheet() async {
     await showModalBottomSheet<void>(
       context: context,
+      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       showDragHandle: true,
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       builder: (ctx) => StatefulBuilder(
@@ -283,15 +321,28 @@ class NotesHomePageState extends State<NotesHomePage> {
 
   List<NoteBoard> _filteredBoards() {
     final query = _searchCtrl.text.trim().toLowerCase();
+    final tokens = query.isEmpty ? const <String>[] : query.split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
     final out = _boards.where((b) {
       if (b.archived != _showArchived) return false;
       if (_selectedFolder != 'All' && b.folder != _selectedFolder) return false;
       if (_selectedTag != null && !b.tags.contains(_selectedTag)) return false;
-      if (query.isNotEmpty) {
-        final inTitle = b.title.toLowerCase().contains(query) || b.description.toLowerCase().contains(query) || b.tags.any((t) => t.toLowerCase().contains(query));
-        if (inTitle) return true;
+      if (tokens.isNotEmpty) {
         final els = _elementsByBoard[b.id] ?? const <NoteElement>[];
-        return els.any((e) => e.searchableText().contains(query));
+        final haystack = StringBuffer()
+          ..write(b.title.toLowerCase())
+          ..write(' ')
+          ..write(b.description.toLowerCase())
+          ..write(' ')
+          ..write(b.folder.toLowerCase())
+          ..write(' ')
+          ..write(b.tags.join(' ').toLowerCase());
+        for (final e in els) {
+          haystack
+            ..write(' ')
+            ..write(e.searchableText());
+        }
+        final combined = haystack.toString();
+        return tokens.every(combined.contains);
       }
       return true;
     }).toList();
@@ -314,6 +365,7 @@ class NotesHomePageState extends State<NotesHomePage> {
     return Scaffold(
       backgroundColor: Colors.transparent,
       floatingActionButton: FloatingActionButton.extended(
+        heroTag: 'notes_home_new_fab',
         onPressed: () => _createOrEditBoard(),
         backgroundColor: scheme.primary,
         foregroundColor: noteOnColor(scheme.primary),
@@ -349,7 +401,10 @@ class NotesHomePageState extends State<NotesHomePage> {
                 const SizedBox(width: 8),
                 IconButton.filledTonal(
                   tooltip: _gridView ? 'Compact list view' : 'Grid view',
-                  onPressed: () => setState(() => _gridView = !_gridView),
+                  onPressed: () {
+                    DayFlowFeedback.tap();
+                    setState(() => _gridView = !_gridView);
+                  },
                   icon: Icon(_gridView ? Icons.view_list_rounded : Icons.grid_view_rounded, size: 20),
                 ),
                 IconButton.filledTonal(
@@ -435,7 +490,7 @@ class NotesHomePageState extends State<NotesHomePage> {
                                     child: Icon(Icons.dashboard_customize_outlined, size: 40, color: scheme.primary),
                                   ),
                                   const SizedBox(height: 18),
-                                  Text(_showArchived ? 'No archived notes' : 'Create your first visual note', style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w900)),
+                                  Text(_searchCtrl.text.trim().isNotEmpty ? 'No matching notes' : (_showArchived ? 'No archived notes' : 'Create your first visual note'), style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w900)),
                                   const SizedBox(height: 8),
                                   Text(
                                     'Organize text cards, sticky notes, photos, voice notes, tables, timers, YouTube embeds, and drawings on a freeform canvas.',
@@ -452,8 +507,12 @@ class NotesHomePageState extends State<NotesHomePage> {
                           )
                         : RefreshIndicator(
                             onRefresh: load,
-                            child: _gridView
-                                ? GridView.builder(
+                            child: AnimatedSwitcher(
+                              duration: const Duration(milliseconds: 200),
+                              switchInCurve: Curves.easeOutCubic,
+                              child: _gridView
+                                  ? GridView.builder(
+                                      key: const ValueKey<String>('notes_grid'),
                                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 108),
                                     itemCount: filtered.length,
                                     gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
@@ -462,29 +521,43 @@ class NotesHomePageState extends State<NotesHomePage> {
                                       mainAxisSpacing: 12,
                                       childAspectRatio: 0.94,
                                     ),
-                                    itemBuilder: (_, i) => _NoteBoardGridCard(
-                                      board: filtered[i],
-                                      elements: _elementsByBoard[filtered[i].id] ?? const [],
-                                      onOpen: () => _openBoard(filtered[i]),
-                                      onEdit: () => _createOrEditBoard(existing: filtered[i]),
-                                      onDuplicate: () => _duplicate(filtered[i]),
-                                      onArchive: () => _toggleArchive(filtered[i]),
-                                      onDelete: () => _deleteBoard(filtered[i]),
+                                    itemBuilder: (_, i) => DayFlowEnter(
+                                      key: ValueKey<String>('grid_${filtered[i].id}'),
+                                      index: i,
+                                      child: _NoteBoardGridCard(
+                                        board: filtered[i],
+                                        elements: _elementsByBoard[filtered[i].id] ?? const [],
+                                        isLocalOnly: _pendingBoardIds.contains(filtered[i].id),
+                                        searchQuery: _searchCtrl.text.trim(),
+                                        onOpen: () => _openBoard(filtered[i]),
+                                        onEdit: () => _createOrEditBoard(existing: filtered[i]),
+                                        onDuplicate: () => _duplicate(filtered[i]),
+                                        onArchive: () => _toggleArchive(filtered[i]),
+                                        onDelete: () => _deleteBoard(filtered[i]),
+                                      ),
                                     ),
                                   )
-                                : ListView.builder(
-                                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 108),
+                                  : ListView.builder(
+                                      key: const ValueKey<String>('notes_list'),
+                                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 108),
                                     itemCount: filtered.length,
-                                    itemBuilder: (_, i) => _NoteBoardListTile(
-                                      board: filtered[i],
-                                      elements: _elementsByBoard[filtered[i].id] ?? const [],
-                                      onOpen: () => _openBoard(filtered[i]),
-                                      onEdit: () => _createOrEditBoard(existing: filtered[i]),
-                                      onDuplicate: () => _duplicate(filtered[i]),
-                                      onArchive: () => _toggleArchive(filtered[i]),
-                                      onDelete: () => _deleteBoard(filtered[i]),
+                                    itemBuilder: (_, i) => DayFlowEnter(
+                                      key: ValueKey<String>('list_${filtered[i].id}'),
+                                      index: i,
+                                      child: _NoteBoardListTile(
+                                        board: filtered[i],
+                                        elements: _elementsByBoard[filtered[i].id] ?? const [],
+                                        isLocalOnly: _pendingBoardIds.contains(filtered[i].id),
+                                        searchQuery: _searchCtrl.text.trim(),
+                                        onOpen: () => _openBoard(filtered[i]),
+                                        onEdit: () => _createOrEditBoard(existing: filtered[i]),
+                                        onDuplicate: () => _duplicate(filtered[i]),
+                                        onArchive: () => _toggleArchive(filtered[i]),
+                                        onDelete: () => _deleteBoard(filtered[i]),
+                                      ),
                                     ),
                                   ),
+                            ),
                           ),
           ),
         ],
@@ -812,6 +885,8 @@ class _NoteBoardEditorSheetState extends State<_NoteBoardEditorSheet> {
 class _NoteBoardGridCard extends StatelessWidget {
   final NoteBoard board;
   final List<NoteElement> elements;
+  final bool isLocalOnly;
+  final String searchQuery;
   final VoidCallback onOpen;
   final VoidCallback onEdit;
   final VoidCallback onDuplicate;
@@ -821,6 +896,8 @@ class _NoteBoardGridCard extends StatelessWidget {
   const _NoteBoardGridCard({
     required this.board,
     required this.elements,
+    this.isLocalOnly = false,
+    this.searchQuery = '',
     required this.onOpen,
     required this.onEdit,
     required this.onDuplicate,
@@ -832,16 +909,31 @@ class _NoteBoardGridCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final visibleEls = elements.where((e) => e.type != NoteElementType.drawing).toList();
-    final previewTexts = visibleEls
-        .map((e) => '${e.data['heading'] ?? e.data['title'] ?? e.data['text'] ?? ''}'.trim())
-        .where((s) => s.isNotEmpty)
-        .take(3)
-        .toList();
+    final previewTexts = <String>[];
+    final q = searchQuery.trim().toLowerCase();
+    final tokens = q.isEmpty ? const <String>[] : q.split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
+    if (tokens.isNotEmpty) {
+      for (final e in visibleEls) {
+        if (previewTexts.length >= 3) break;
+        final t = e.searchableText().trim();
+        if (t.isNotEmpty && tokens.any(t.contains)) previewTexts.add('Match: $t');
+      }
+    }
+    for (final e in visibleEls) {
+      if (previewTexts.length >= 3) break;
+      final t = '${e.data['heading'] ?? e.data['title'] ?? e.data['text'] ?? e.searchableText()}'.trim();
+      if (t.isNotEmpty && !previewTexts.any((p) => p.endsWith(t))) previewTexts.add(t);
+    }
 
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onOpen,
+    return DayFlowPressable(
+      haptic: false,
+      child: Card(
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () {
+            DayFlowFeedback.tap();
+            onOpen();
+          },
         child: Padding(
           padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
           child: Column(
@@ -894,7 +986,12 @@ class _NoteBoardGridCard extends StatelessWidget {
                                   t,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(fontSize: 11.5, color: scheme.onSurface.withValues(alpha: .65), height: 1.3),
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: t.startsWith('Match: ') ? FontWeight.w700 : FontWeight.w500,
+                                    color: t.startsWith('Match: ') ? scheme.primary : scheme.onSurface.withValues(alpha: .65),
+                                    height: 1.3,
+                                  ),
                                 ),
                               ),
                           ],
@@ -923,6 +1020,15 @@ class _NoteBoardGridCard extends StatelessWidget {
                   children: [
                     Text('${visibleEls.length} items', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: scheme.onSurface.withValues(alpha: .58))),
                     const Spacer(),
+                    Tooltip(
+                      message: isLocalOnly ? 'Saved locally — waiting to sync' : 'Synced to cloud',
+                      child: Icon(
+                        isLocalOnly ? Icons.cloud_upload_outlined : Icons.cloud_done_outlined,
+                        size: 13.5,
+                        color: isLocalOnly ? Colors.orange : scheme.secondary.withValues(alpha: .85),
+                      ),
+                    ),
+                    const SizedBox(width: 5),
                     Text(DateFormat('d MMM').format(board.updatedAt), style: TextStyle(fontSize: 10.5, color: scheme.onSurface.withValues(alpha: .5))),
                   ],
                 ),
@@ -931,6 +1037,7 @@ class _NoteBoardGridCard extends StatelessWidget {
           ),
         ),
       ),
+      ),
     );
   }
 }
@@ -938,6 +1045,8 @@ class _NoteBoardGridCard extends StatelessWidget {
 class _NoteBoardListTile extends StatelessWidget {
   final NoteBoard board;
   final List<NoteElement> elements;
+  final bool isLocalOnly;
+  final String searchQuery;
   final VoidCallback onOpen;
   final VoidCallback onEdit;
   final VoidCallback onDuplicate;
@@ -947,6 +1056,8 @@ class _NoteBoardListTile extends StatelessWidget {
   const _NoteBoardListTile({
     required this.board,
     required this.elements,
+    this.isLocalOnly = false,
+    this.searchQuery = '',
     required this.onOpen,
     required this.onEdit,
     required this.onDuplicate,
@@ -957,7 +1068,20 @@ class _NoteBoardListTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final count = elements.where((e) => e.type != NoteElementType.drawing).length;
+    final visibleEls = elements.where((e) => e.type != NoteElementType.drawing).toList();
+    final count = visibleEls.length;
+    String? matchSnippet;
+    final q = searchQuery.trim().toLowerCase();
+    if (q.isNotEmpty) {
+      final tokens = q.split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
+      for (final e in visibleEls) {
+        final t = e.searchableText().trim();
+        if (t.isNotEmpty && tokens.any(t.contains)) {
+          matchSnippet = 'Match: $t';
+          break;
+        }
+      }
+    }
     return Card(
       child: ListTile(
         onTap: onOpen,
@@ -968,7 +1092,43 @@ class _NoteBoardListTile extends StatelessWidget {
           child: Icon(Icons.dashboard_customize_outlined, color: scheme.primary),
         ),
         title: Text(board.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w800)),
-        subtitle: Text('${board.folder} • $count items • ${DateFormat('d MMM, h:mm a').format(board.updatedAt)}', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: scheme.onSurface.withValues(alpha: .65))),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Tooltip(
+                  message: isLocalOnly ? 'Saved locally — waiting to sync' : 'Synced to cloud',
+                  child: Icon(
+                    isLocalOnly ? Icons.cloud_upload_outlined : Icons.cloud_done_outlined,
+                    size: 13.5,
+                    color: isLocalOnly ? Colors.orange : scheme.secondary.withValues(alpha: .85),
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: Text(
+                    '${board.folder} • $count items • ${DateFormat('d MMM, h:mm a').format(board.updatedAt)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: scheme.onSurface.withValues(alpha: .65)),
+                  ),
+                ),
+              ],
+            ),
+            if (matchSnippet != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(
+                  matchSnippet,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: scheme.primary),
+                ),
+              ),
+          ],
+        ),
         trailing: IconButton(
           tooltip: 'Note options',
           icon: Icon(Icons.more_horiz_rounded, color: scheme.onSurface.withValues(alpha: .65)),
@@ -997,6 +1157,9 @@ Future<void> _showNoteBoardActionsSheet(
 }) async {
   await showModalBottomSheet<void>(
     context: context,
+    sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
+    isScrollControlled: true,
+    useSafeArea: true,
     showDragHandle: true,
     backgroundColor: Theme.of(context).scaffoldBackgroundColor,
     builder: (ctx) {
@@ -1020,7 +1183,7 @@ Future<void> _showNoteBoardActionsSheet(
           );
 
       return SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(20, 4, 20, 22),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1079,7 +1242,7 @@ Future<void> _showNoteBoardActionsSheet(
                 child: rowItem(
                   Icons.delete_outline_rounded,
                   'Delete note',
-                  'Permanently remove from device and Supabase',
+                  'Remove this note',
                   scheme.error,
                   onDelete,
                 ),
