@@ -1,6 +1,8 @@
 # Day Flow
 
-Day Flow is an Android-first study planner built with Flutter. It brings daily planning, deadlines, visual notes, focus sessions, reminders, and progress summaries together in one app. It is designed to help students turn a busy schedule into clear next steps, keep study materials close to the plan, and see how their time is being used.
+Day Flow is an Android-first personal organization app built with Flutter. Its vision is to bring a calendar, alarms, planner, and notes together in one place, with the extra tools needed to organize everyday work without switching between separate apps. Use it to schedule events, manage tasks and deadlines, create visual notes, set reminders, focus on a task, and review activity from a single workspace.
+
+Day Flow is not limited to study planning. Its calendar, planner, alarms, notes, categories, and backup tools can support personal routines, projects, appointments, and general day-to-day planning. The goal is a flexible home for the information and actions people need to keep their day organized.
 
 ## Contents
 
@@ -18,7 +20,7 @@ Day Flow is an Android-first study planner built with Flutter. It brings daily p
 
 ## What Day Flow helps with
 
-Study work is often split across calendars, to-do lists, notes, timers, and reminders. Day Flow keeps those activities in one workflow:
+Calendars, to-do lists, notes, timers, and alarms are often spread across separate apps. Day Flow brings those tools into one workflow so people can:
 
 - Capture tasks, deadlines, and events in one planner.
 - See what is coming up on a dashboard and calendar.
