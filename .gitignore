@@ -1,0 +1,33 @@
+# Flutter / Dart generated files
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+build/
+coverage/
+
+# IDE and operating-system files
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Android local configuration and generated output
+android/local.properties
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/captures/
+android/app/.cxx/
+android/app/key.properties
+android/**/*.keystore
+android/**/*.jks
+
+# Optional local setup helpers and historical notes
+android_setup/
+run_android_windows.bat
+setup_windows.bat
+CHANGELOG.txt
+CHANGELOG.md
