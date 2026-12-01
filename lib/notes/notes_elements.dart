@@ -1621,7 +1621,6 @@ class _NoteTimerBodyState extends State<_NoteTimerBody> {
       final initialTarget = DateTime.tryParse('${widget.element.data['target_at']}')?.toLocal() ?? DateTime.now().add(const Duration(days: 7));
       final picked = await showModalBottomSheet<({String label, DateTime target, bool alarmOnEnd, bool notify1h, bool notify1d})>(
         context: context,
-        sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
         isScrollControlled: true,
         useSafeArea: true,
         showDragHandle: true,
@@ -1652,7 +1651,6 @@ class _NoteTimerBodyState extends State<_NoteTimerBody> {
 
     final picked = await showModalBottomSheet<({String label, int secs})>(
       context: context,
-      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,

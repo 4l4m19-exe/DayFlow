@@ -1,12 +1,15 @@
-# Day Flow
+# Planvas
 
-Day Flow is an Android-first personal organization app built with Flutter. Its vision is to bring a calendar, alarms, planner, and notes together in one place, with the extra tools needed to organize everyday work without switching between separate apps. Use it to schedule events, manage tasks and deadlines, create visual notes, set reminders, focus on a task, and review activity from a single workspace.
+Planvas is an Android-first personal productivity and planning app built with Flutter. It brings a planner, calendar, visual notes, reminders, focus timer, and progress insights into one workspace. Use it to organize study, projects, appointments, and everyday routines.
 
-Day Flow is not limited to study planning. Its calendar, planner, alarms, notes, categories, and backup tools can support personal routines, projects, appointments, and general day-to-day planning. The goal is a flexible home for the information and actions people need to keep their day organized.
+## Why the name Planvas?
+
+Planvas combines **Plan** and **Canvas**. The Planner provides structure for tasks, deadlines, and events, while the Notes canvas gives ideas and reference material room to grow visually. The name reflects the app’s goal of bringing structured planning and open-ended thinking together.
 
 ## Contents
 
-- [What Day Flow helps with](#what-day-flow-helps-with)
+- [Why the name Planvas?](#why-the-name-planvas)
+- [What Planvas helps with](#what-planvas-helps-with)
 - [Features](#features)
 - [How to use the app](#how-to-use-the-app)
 - [How it is implemented](#how-it-is-implemented)
@@ -18,9 +21,9 @@ Day Flow is not limited to study planning. Its calendar, planner, alarms, notes,
 - [Project layout](#project-layout)
 - [Current limitations](#current-limitations)
 
-## What Day Flow helps with
+## What Planvas helps with
 
-Calendars, to-do lists, notes, timers, and alarms are often spread across separate apps. Day Flow brings those tools into one workflow so people can:
+Calendars, to-do lists, notes, timers, and alarms are often spread across separate apps. Planvas brings those tools into one workflow so people can:
 
 - Capture tasks, deadlines, and events in one planner.
 - See what is coming up on a dashboard and calendar.
@@ -34,52 +37,49 @@ Calendars, to-do lists, notes, timers, and alarms are often spread across separa
 
 ### Dashboard
 
-The dashboard gives a quick view of the current workload, progress, calendar, and upcoming items. Quick-stat, calendar, and upcoming-list sections can be enabled or hidden in Settings. Shortcuts let you open a filtered planner view or create an item without navigating through several screens.
+The Dashboard brings together quick workload and focus statistics, a calendar, upcoming items, and recent note boards. Move through calendar dates, open scheduled items, and use shortcuts to reach filtered Planner views. Dashboard sections can be shown or hidden in Settings. Quick Create is available from the main navigation and can turn a short natural-language task description into a draft with supported date, time, and priority details.
 
 ### Planner
 
-The Planner brings together study tasks, assignment deadlines, and exams or other events. It supports priorities, categories, estimated durations, repeat settings, notes and checklist steps where applicable. Use the calendar in month, week, or day views to understand when work is due. Items can be opened to edit, marked complete, postponed, or returned to the active plan.
+The Planner combines three kinds of records: **Tasks**, **Deadlines**, and **Events**. Tasks support priorities, categories, estimated durations, notes, checklists, repeat schedules, and task dependencies. Deadlines have their own countdown and checklist progress. Events can be birthdays, anniversaries, or custom occasions, with optional weekly, monthly, or yearly recurrence. Month, week, and day calendar views, item-type filters, and completed or postponed states help keep the schedule manageable. Items can be edited, completed, postponed, or rescheduled.
 
-Quick create includes a text-based task entry that can recognize common date, time, and priority phrases, then creates a task for review in the planner.
+### Notes and visual workspace
 
-### Notes and visual canvas
+Notes are organized into boards with folders and tags. Search covers board information and supported canvas content; matching results can be opened and navigated within a board. Boards can be sorted, viewed as a grid or list, archived, restored, duplicated, or deleted.
 
-The Notes tab organizes boards using folders and tags. Search can find board details and supported canvas content; boards can also be sorted, archived, duplicated, or opened in the editor.
+Each board uses an expandable canvas for arranging:
 
-Each board has a movable canvas with these element types:
-
-- Text cards and sticky notes
-- Images from the gallery or camera
-- Audio recordings and playback
-- Tables
-- Timers and date countdowns
-- Website links and YouTube links
+- Text cards, sticky notes, checklists, and tables
+- Images from the gallery or camera, plus recorded audio notes
+- Focus timers and date countdowns, with optional countdown alarms and advance reminders
+- Website links and playable YouTube cards
 - Freehand drawings
 
-Canvas controls include selection, panning, drawing, editing, grouping, undo and redo, grid snapping, and view-only mode. Image and audio attachments can be staged locally while offline and uploaded when connectivity is available.
+Canvas tools include move and resize controls, multi-select and grouping, copy and paste, duplicate, undo and redo, grid snapping, fit-to-content, in-canvas search, and view-only mode. The workspace can expand as content is added, up to the app’s configured canvas limits.
 
-### Focus timer
+### Focus
 
-The Focus tab provides a study timer with start, pause, resume, and break controls. Completed sessions can be associated with a task and saved for later reporting in Insights.
-
-### Alerts and alarms
-
-Day Flow schedules local pre-task reminders and exact-time alarms for tasks, deadlines, events, and configured note countdowns. Reminder lead times are configurable. On Android, alarm behavior depends on notification and exact-alarm permissions; the app includes permission guidance and test actions.
+The Focus timer supports preset or custom durations, optional category and session notes, pause and resume, a five-minute break, and overtime. Active timer state is preserved across interruptions. Save a completed session to include its duration in Insights, or discard it when it should not be recorded.
 
 ### Insights
 
-Insights summarizes recorded focus sessions and planner progress. Choose a recent period or a custom date range to review time spent, completed work, active study days, and time by category. It also surfaces note-workspace information alongside study data.
+Insights summarizes saved focus sessions and Planner activity. Choose a recent period or a custom date range to review focus time, completed tasks, active study days, and time by category. The page also includes information about the Notes workspace.
+
+### Alerts and alarms
+
+Planvas schedules local pre-task reminders and exact-time alarms for planner items and configured note countdowns. Reminder lead times can be adjusted. Android notification and exact-alarm permissions are required for delivery; the app includes permission guidance and test actions. Eligible alarms can be dismissed or snoozed.
 
 ### Categories, profile, and settings
 
-- **Categories & groups:** create and color-code categories used to organize work.
-- **Profile:** manage account and student profile details and see study activity summaries.
-- **Settings:** choose the theme and accent, 12/24-hour time, week start day, dashboard sections, default task length, reminder timing, and alarm behavior.
-- **Sync & conflicts:** review pending changes and resolve records changed both locally and remotely.
+- **Categories and groups:** Create and color-code categories, with optional group information, and use them to organize Planner items.
+- **Profile:** Manage account and student details, with optional organization information and study activity summaries.
+- **Settings:** Choose a theme and accent color, 12- or 24-hour time, week start day, default task length, visible Dashboard sections, reminder timing, and alarm behavior.
 
-### Backup and restore
+### Offline work, sync, and backup
 
-The app can export planner, profile, and note data as a Day Flow JSON backup and restore from a backup file or pasted JSON. Treat backup files as private: they can contain personal profile information, schedules, notes, and study history.
+Planner and Notes data use local caches and queues so supported edits can continue during temporary network loss. Pending changes are retried when connectivity returns. If a record changed both locally and remotely, the sync-conflict screen lets the user review the versions and choose which one to keep.
+
+Export planner, profile, and note data as a Planvas JSON backup, then restore it from a file or pasted JSON. Backups may contain personal schedules, notes, profile details, and study history, so keep them private. Note media files are stored separately from the JSON metadata.
 
 ## How to use the app
 
@@ -121,7 +121,7 @@ Shared motion helpers provide page transitions, staggered entrances, and press f
 
 ## Technology
 
-| Technology | Role in Day Flow |
+| Technology | Role in Planvas |
 | --- | --- |
 | Flutter and Dart | Android app UI, navigation, state, and business logic |
 | Supabase Flutter | Authentication, Postgres data, and private storage access |
@@ -199,7 +199,7 @@ To install a built APK on a connected device, use `flutter install` or install `
 
 ## Supabase setup and security
 
-The checked-in app currently targets the Day Flow Supabase project configured in `lib/main.dart`. The app uses a client publishable key; client-side publishable keys are expected to be present in a mobile app. Authorization must be enforced by Supabase Row Level Security (RLS) policies and private storage policies. Never place a Supabase service-role key in Flutter code or a public repository.
+The app uses the Supabase project configured in `lib/main.dart`. The app uses a client publishable key; client-side publishable keys are expected to be present in a mobile app. Authorization must be enforced by Supabase Row Level Security (RLS) policies and private storage policies. Never place a Supabase service-role key in Flutter code or a public repository.
 
 The repository currently does **not** include a database migration or complete Supabase provisioning script. A fresh Supabase project must be configured with the tables and policies expected by the app before sign-up, cloud data, sync, and media storage will work. If you fork the app, configure your own project URL and publishable key, create the matching database schema and RLS policies, and set up the private `note_assets` storage bucket and its access policies.
 

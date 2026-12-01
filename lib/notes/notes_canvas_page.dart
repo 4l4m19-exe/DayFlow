@@ -776,7 +776,6 @@ class _NoteCanvasPageState extends State<NoteCanvasPage> {
     if (uid == null) return;
     final rec = await showModalBottomSheet<({File file, String title, int durationMs})>(
       context: context,
-      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       isScrollControlled: true,
       showDragHandle: true,
       builder: (_) => const NoteAudioRecorderSheet(),
@@ -830,7 +829,6 @@ class _NoteCanvasPageState extends State<NoteCanvasPage> {
     if (uid == null) return;
     final raw = await showModalBottomSheet<String>(
       context: context,
-      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
@@ -1084,7 +1082,6 @@ class _NoteCanvasPageState extends State<NoteCanvasPage> {
   void _openPropertiesSheet(NoteElement el) {
     showModalBottomSheet<void>(
       context: context,
-      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
@@ -1136,7 +1133,6 @@ class _NoteCanvasPageState extends State<NoteCanvasPage> {
   Future<void> _openBoardSettings() async {
     final updated = await showModalBottomSheet<NoteBoard>(
       context: context,
-      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
@@ -1152,7 +1148,6 @@ class _NoteCanvasPageState extends State<NoteCanvasPage> {
   Future<void> _openCanvasMenuSheet() async {
     await showModalBottomSheet<void>(
       context: context,
-      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       showDragHandle: true,
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       builder: (ctx) => StatefulBuilder(
@@ -2130,7 +2125,6 @@ class _NoteCanvasPageState extends State<NoteCanvasPage> {
     });
     await showModalBottomSheet<void>(
       context: context,
-      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,

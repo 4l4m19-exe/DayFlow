@@ -1037,7 +1037,7 @@ class NotesRepository {
         return (title: null, imageUrl: 'https://img.youtube.com/vi/$ytId/hqdefault.jpg');
       }
       final req = await client.getUrl(uri);
-      req.headers.set(HttpHeaders.userAgentHeader, 'DayFlow/1.0');
+      req.headers.set(HttpHeaders.userAgentHeader, 'Planvas/1.0');
       final resp = await req.close().timeout(const Duration(seconds: 6));
       if (resp.statusCode < 200 || resp.statusCode >= 400) return (title: null, imageUrl: null);
       final chunks = <int>[];

@@ -91,7 +91,6 @@ class NotesHomePageState extends State<NotesHomePage> {
 
     final saved = await showModalBottomSheet<NoteBoard>(
       context: context,
-      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
@@ -129,7 +128,6 @@ class NotesHomePageState extends State<NotesHomePage> {
   Future<void> _deleteBoard(NoteBoard board) async {
     final ok = await showModalBottomSheet<bool>(
       context: context,
-      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       showDragHandle: true,
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       builder: (ctx) {
@@ -240,7 +238,6 @@ class NotesHomePageState extends State<NotesHomePage> {
   Future<void> _openSortFilterSheet() async {
     await showModalBottomSheet<void>(
       context: context,
-      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       showDragHandle: true,
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       builder: (ctx) => StatefulBuilder(
@@ -1157,7 +1154,6 @@ Future<void> _showNoteBoardActionsSheet(
 }) async {
   await showModalBottomSheet<void>(
     context: context,
-    sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
     isScrollControlled: true,
     useSafeArea: true,
     showDragHandle: true,

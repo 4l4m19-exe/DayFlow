@@ -26,20 +26,6 @@ class DayFlowFeedback {
   }
 }
 
-/// Shared, brief timing for modal sheets, respecting the system reduce-motion setting.
-class DayFlowMotion {
-  DayFlowMotion._();
-
-  static AnimationStyle sheetAnimation(BuildContext context) => MediaQuery.of(context).disableAnimations
-      ? AnimationStyle.noAnimation
-      : const AnimationStyle(
-          duration: Duration(milliseconds: 240),
-          reverseDuration: Duration(milliseconds: 200),
-          curve: Curves.easeOutCubic,
-          reverseCurve: Curves.easeInCubic,
-        );
-}
-
 /// Subtle, refined press-scale wrapper (1.0 -> 0.972, 110ms easeOutCubic) for cards & action tiles.
 class DayFlowPressable extends StatefulWidget {
   final Widget child;
@@ -70,13 +56,12 @@ class _DayFlowPressableState extends State<DayFlowPressable> {
 
   @override
   Widget build(BuildContext context) {
-    final reduceMotion = MediaQuery.of(context).disableAnimations;
     return Listener(
       onPointerDown: (_) => _setPressed(true),
       onPointerUp: (_) => _setPressed(false),
       onPointerCancel: (_) => _setPressed(false),
       child: AnimatedScale(
-        scale: !reduceMotion && _pressed ? widget.pressedScale : 1.0,
+        scale: _pressed ? widget.pressedScale : 1.0,
         duration: const Duration(milliseconds: 110),
         curve: Curves.easeOutCubic,
         child: GestureDetector(
@@ -148,7 +133,6 @@ class _DayFlowEnterState extends State<DayFlowEnter> with SingleTickerProviderSt
 
   @override
   Widget build(BuildContext context) {
-    if (MediaQuery.of(context).disableAnimations) return widget.child;
     return AnimatedBuilder(
       animation: _curved,
       child: widget.child,

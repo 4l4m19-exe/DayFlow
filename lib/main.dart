@@ -19,7 +19,7 @@ import 'notes/notes_home_page.dart';
 import 'notes/notes_models.dart';
 import 'notes/notes_repository.dart';
 
-const appName = 'Day Flow';
+const appName = 'Planvas';
 
 void showAutoDismissSnackBar(
   BuildContext context,
@@ -517,7 +517,6 @@ class _DayFlowPageTransitionsBuilder extends PageTransitionsBuilder {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
-    if (MediaQuery.of(context).disableAnimations) return child;
     final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
     return FadeTransition(
       opacity: curved,
@@ -534,9 +533,6 @@ ThemeData buildAppTheme() {
   return ThemeData(
     brightness: light ? Brightness.light : Brightness.dark,
     scaffoldBackgroundColor: bg,
-    splashColor: accent.withValues(alpha: light ? .10 : .14),
-    highlightColor: accent.withValues(alpha: .06),
-    hoverColor: accent.withValues(alpha: .05),
     pageTransitionsTheme: const PageTransitionsTheme(
       builders: {
         TargetPlatform.android: _DayFlowPageTransitionsBuilder(),
@@ -606,7 +602,7 @@ ThemeData buildAppTheme() {
         elevation: 0,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         textStyle: const TextStyle(fontWeight: FontWeight.w800, letterSpacing: -.1),
-      ).copyWith(animationDuration: const Duration(milliseconds: 180)),
+      ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
@@ -614,13 +610,7 @@ ThemeData buildAppTheme() {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         side: BorderSide(color: outlineColor),
         textStyle: const TextStyle(fontWeight: FontWeight.w700),
-      ).copyWith(animationDuration: const Duration(milliseconds: 180)),
-    ),
-    textButtonTheme: TextButtonThemeData(
-      style: const ButtonStyle(animationDuration: Duration(milliseconds: 180)),
-    ),
-    iconButtonTheme: IconButtonThemeData(
-      style: const ButtonStyle(animationDuration: Duration(milliseconds: 180)),
+      ),
     ),
     chipTheme: ChipThemeData(
       backgroundColor: panel2,
@@ -631,7 +621,6 @@ ThemeData buildAppTheme() {
     ),
     segmentedButtonTheme: SegmentedButtonThemeData(
       style: ButtonStyle(
-        animationDuration: const Duration(milliseconds: 180),
         shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
         side: WidgetStatePropertyAll(BorderSide(color: outlineColor)),
         backgroundColor: WidgetStateProperty.resolveWith(
@@ -1450,7 +1439,7 @@ class _MainShellState extends State<MainShell> {
   final _notesKey = GlobalKey<NotesHomePageState>();
   final _insightsKey = GlobalKey<_InsightsPageState>();
 
-  final titles = const ['Day Flow', 'Planner', 'Notes', 'Focus', 'Insights'];
+  final titles = const ['Planvas', 'Planner', 'Notes', 'Focus', 'Insights'];
 
   @override
   void initState() {
@@ -1486,7 +1475,6 @@ class _MainShellState extends State<MainShell> {
   Future<void> _quickAdd() async {
     final choice = await showModalBottomSheet<String>(
       context: context,
-      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       showDragHandle: true,
       builder: (ctx) => SafeArea(
         child: Padding(
@@ -1566,7 +1554,6 @@ class _MainShellState extends State<MainShell> {
     if (choice == 'quick') {
       final text = await showModalBottomSheet<String>(
         context: context,
-        sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
         isScrollControlled: true,
         useSafeArea: true,
         showDragHandle: true,
@@ -2470,8 +2457,6 @@ class NotificationService {
   final FlutterLocalNotificationsPlugin plugin = FlutterLocalNotificationsPlugin();
   bool _initialized = false;
   bool _permissionRequested = false;
-  Future<void>? _syncInFlight;
-  bool _syncRequestedWhileRunning = false;
   final ValueNotifier<PlannerEvent?> activeAlarmNotifier = ValueNotifier<PlannerEvent?>(null);
   bool get isAlarmDialogOpen => activeAlarmNotifier.value != null;
   bool _appInForeground = true;
@@ -2564,7 +2549,7 @@ class NotificationService {
         await android.createNotificationChannel(
           const AndroidNotificationChannel(
             _preChannelId,
-            'Day Flow Pre-Task Reminders',
+            'Planvas Pre-Task Reminders',
             description: 'Advance notifications before your tasks, deadlines, and events start',
             importance: Importance.high,
             playSound: true,
@@ -2574,7 +2559,7 @@ class NotificationService {
         await android.createNotificationChannel(
           AndroidNotificationChannel(
             _alarmChannelId,
-            'Day Flow Exact Alarms',
+            'Planvas Exact Alarms',
             description: 'Full-priority continuous alarm alerts when a task, deadline, or event starts',
             importance: Importance.max,
             playSound: true,
@@ -2718,7 +2703,7 @@ class NotificationService {
       } else {
         final n = activeAlarm.first;
         final cleanTitle = (n.title ?? 'Scheduled Alarm')
-            .replaceFirst(RegExp(r'^⏰\s*(DayFlow Alarm:|Snoozed Alarm:|Task Alarm:|Deadline Alarm:|Event Alarm:)?\s*'), '')
+            .replaceFirst(RegExp(r'^⏰\s*(Planvas Alarm:|Day Flow Alarm:|DayFlow Alarm:|Snoozed Alarm:|Task Alarm:|Deadline Alarm:|Event Alarm:)?\s*'), '')
             .trim();
         event = PlannerEvent(
           id: 'active_${n.id ?? now.millisecondsSinceEpoch}',
@@ -2772,7 +2757,7 @@ class NotificationService {
   NotificationDetails _preReminderDetails() => const NotificationDetails(
         android: AndroidNotificationDetails(
           _preChannelId,
-          'Day Flow Pre-Task Reminders',
+          'Planvas Pre-Task Reminders',
           channelDescription: 'Advance notifications before your tasks, deadlines, and events start',
           importance: Importance.high,
           priority: Priority.high,
@@ -2787,7 +2772,7 @@ class NotificationService {
   NotificationDetails _alarmDetails() => NotificationDetails(
         android: AndroidNotificationDetails(
           _alarmChannelId,
-          'Day Flow Exact Alarms',
+          'Planvas Exact Alarms',
           channelDescription: 'Full-priority alarm alerts when a task, deadline, or event starts',
           importance: Importance.max,
           priority: Priority.max,
@@ -2801,7 +2786,7 @@ class NotificationService {
           ongoing: true,
           autoCancel: false,
           visibility: NotificationVisibility.public,
-          ticker: 'Day Flow Alarm',
+          ticker: 'Planvas Alarm',
           actions: const <AndroidNotificationAction>[
             AndroidNotificationAction('snooze_10', 'Snooze 10m', showsUserInterface: true, cancelNotification: true),
             AndroidNotificationAction('dismiss_alarm', 'Dismiss', cancelNotification: true),
@@ -2948,7 +2933,7 @@ class NotificationService {
       id: 'bg_test_${when.millisecondsSinceEpoch}',
       type: 'Task',
       title: 'Background Alarm Test',
-      subject: 'Day Flow Exact Alarm',
+      subject: 'Planvas Exact Alarm',
       when: when,
     );
     _trackedEvents.add(sample);
@@ -2963,7 +2948,7 @@ class NotificationService {
     });
     await _zonedScheduleSafe(
       id: _stableId('test:bg_alarm'),
-      title: '⏰ Day Flow Alarm: ${sample.title}',
+      title: '⏰ Planvas Alarm: ${sample.title}',
       body: 'Background alarm fired on time! Tap to open or Snooze.',
       when: when,
       details: _alarmDetails(),
@@ -2988,11 +2973,11 @@ class NotificationService {
     await initialize();
     await _requestPermission();
     final now = DateTime.now();
-    final sample = PlannerEvent(id: 'test_alarm_${now.millisecondsSinceEpoch}', type: 'Task', title: 'Sample Scheduled Task', subject: 'Day Flow Test', when: now);
+    final sample = PlannerEvent(id: 'test_alarm_${now.millisecondsSinceEpoch}', type: 'Task', title: 'Sample Scheduled Task', subject: 'Planvas Test', when: now);
     await plugin.show(
       _stableId('test:alarm'),
       '⏰ Task Alarm: ${sample.title}',
-      'It\'s time! Tap to open DayFlow alarm controls.',
+      'It\'s time! Tap to open Planvas alarm controls.',
       _alarmDetails(),
       payload: jsonEncode({'stage': 'alarm', 'type': sample.type, 'id': sample.id, 'title': sample.title, 'subject': sample.subject, 'when': now.toIso8601String()}),
     );
@@ -3052,25 +3037,7 @@ class NotificationService {
     }
   }
 
-  Future<void> syncForCurrentUser() {
-    final active = _syncInFlight;
-    if (active != null) {
-      _syncRequestedWhileRunning = true;
-      return active;
-    }
-    final next = _syncNotificationsForCurrentUser();
-    _syncInFlight = next;
-    return next.whenComplete(() {
-      if (!identical(_syncInFlight, next)) return;
-      _syncInFlight = null;
-      if (_syncRequestedWhileRunning) {
-        _syncRequestedWhileRunning = false;
-        unawaited(syncForCurrentUser());
-      }
-    });
-  }
-
-  Future<void> _syncNotificationsForCurrentUser() async {
+  Future<void> syncForCurrentUser() async {
     final uid = currentUid();
     if (uid == null || isAlarmDialogOpen || _activeRingingNotificationId != null) return;
     try {
@@ -3234,27 +3201,35 @@ class _DashboardPageState extends State<DashboardPage> {
   Future<void> load() async {
     try {
       final uid = currentUid()!;
+      await AppPreferences.loadItemAlarms();
       final results = await Future.wait<dynamic>([
-        AppPreferences.loadItemAlarms(),
         PlannerRepository.selectRows('study_tasks', orderBy: 'scheduled_at'),
         PlannerRepository.selectRows('assignments', orderBy: 'due_at'),
         PlannerRepository.selectRows('exams', orderBy: 'starts_at'),
         PlannerRepository.selectRows('study_sessions', orderBy: 'started_at', ascending: false),
-        ProfileRepository.fetchProfile(uid),
-        NotesRepository.fetchBoards().catchError((_) => <NoteBoard>[]),
-        NotesRepository.fetchAllElementsByBoard().catchError((_) => <String, List<NoteElement>>{}),
-        NotesRepository.pendingBoardIds().catchError((_) => <String>{}),
       ]);
-      final profile = results[5] as Map<String, dynamic>?;
+      final profile = await ProfileRepository.fetchProfile(uid);
+      List<NoteBoard> loadedBoards = [];
+      Map<String, List<NoteElement>> loadedNoteEls = {};
+      Set<String> loadedPendingNotes = {};
+      try {
+        loadedBoards = await NotesRepository.fetchBoards();
+        loadedNoteEls = await NotesRepository.fetchAllElementsByBoard();
+        loadedPendingNotes = await NotesRepository.pendingBoardIds();
+      } catch (_) {
+        loadedBoards = [];
+        loadedNoteEls = {};
+        loadedPendingNotes = {};
+      }
       if (!mounted) return;
       setState(() {
-        tasks = (results[1] as List).map((item) => Map<String, dynamic>.from(item as Map)).toList();
-        assignments = (results[2] as List).map((item) => Map<String, dynamic>.from(item as Map)).toList();
-        exams = (results[3] as List).map((item) => Map<String, dynamic>.from(item as Map)).toList();
-        sessions = (results[4] as List).take(30).map((item) => Map<String, dynamic>.from(item as Map)).toList();
-        noteBoards = (results[6] as List<NoteBoard>).where((b) => !b.archived).toList()..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-        noteElementsByBoard = results[7] as Map<String, List<NoteElement>>;
-        pendingNoteIds = results[8] as Set<String>;
+        tasks = (results[0] as List).map((item) => Map<String, dynamic>.from(item as Map)).toList();
+        assignments = (results[1] as List).map((item) => Map<String, dynamic>.from(item as Map)).toList();
+        exams = (results[2] as List).map((item) => Map<String, dynamic>.from(item as Map)).toList();
+        sessions = (results[3] as List).take(30).map((item) => Map<String, dynamic>.from(item as Map)).toList();
+        noteBoards = loadedBoards.where((b) => !b.archived).toList()..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+        noteElementsByBoard = loadedNoteEls;
+        pendingNoteIds = loadedPendingNotes;
         final fullName = (profile?['display_name'] as String?)?.trim();
         displayName = fullName == null || fullName.isEmpty ? 'there' : fullName.split(RegExp(r'\s+')).first;
         loading = false;
@@ -5705,7 +5680,6 @@ class _ProfilePageState extends State<ProfilePage> {
 
     await showModalBottomSheet<void>(
       context: context,
-      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
@@ -6316,7 +6290,6 @@ class NotificationsPage extends StatefulWidget {
 
 class _NotificationsPageState extends State<NotificationsPage> {
   bool loading = true;
-  bool _loadInProgress = false;
   String? error;
   List<PlannerEvent> events = [];
   Set<String> reviewed = {};
@@ -6333,50 +6306,41 @@ class _NotificationsPageState extends State<NotificationsPage> {
   }
 
   Future<void> load() async {
-    if (_loadInProgress) return;
-    _loadInProgress = true;
-    if (mounted) {
-      setState(() {
-        if (events.isEmpty) loading = true;
-        error = null;
-      });
-    }
+    setState(() {
+      loading = true;
+      error = null;
+    });
     try {
+      await AppPreferences.loadItemAlarms();
+      reviewed = await AppPreferences.reviewedReminders();
+      remindersEnabled = await AppPreferences.remindersEnabled();
+      alarmEnabled = await AppPreferences.alarmEnabled();
+      preMinutes = (await AppPreferences.preReminderMinutes()).toSet();
+      notificationsAllowed = await NotificationService.instance.areNotificationsEnabled();
+      exactAlarmsAllowed = await NotificationService.instance.canScheduleExactAlarms();
+      await NotificationService.instance.syncForCurrentUser();
       final results = await Future.wait<dynamic>([
-        AppPreferences.loadItemAlarms(),
-        AppPreferences.reviewedReminders(),
-        AppPreferences.remindersEnabled(),
-        AppPreferences.alarmEnabled(),
-        AppPreferences.preReminderMinutes(),
-        NotificationService.instance.areNotificationsEnabled(),
-        NotificationService.instance.canScheduleExactAlarms(),
         PlannerRepository.selectRows('study_tasks'),
         PlannerRepository.selectRows('assignments'),
         PlannerRepository.selectRows('exams'),
       ]);
-      reviewed = results[1] as Set<String>;
-      remindersEnabled = results[2] as bool;
-      alarmEnabled = results[3] as bool;
-      preMinutes = (results[4] as List<int>).toSet();
-      notificationsAllowed = results[5] as bool;
-      exactAlarmsAllowed = results[6] as bool;
       final now = DateTime.now();
       final list = <PlannerEvent>[];
-      for (final raw in results[7] as List) {
+      for (final raw in results[0] as List) {
         final r = Map<String, dynamic>.from(raw as Map);
         final d = DateTime.tryParse('${r['scheduled_at']}')?.toLocal();
         if (d != null && d.isAfter(now) && r['status'] != 'completed' && r['status'] != 'skipped' && r['status'] != 'postponed') {
           list.add(PlannerEvent(type: 'Task', title: '${r['title'] ?? 'Task'}', when: d, priority: '${r['priority'] ?? 'medium'}', subject: '${r['subject'] ?? ''}', id: '${r['id']}'));
         }
       }
-      for (final raw in results[8] as List) {
+      for (final raw in results[1] as List) {
         final r = Map<String, dynamic>.from(raw as Map);
         final d = DateTime.tryParse('${r['due_at']}')?.toLocal();
         if (d != null && d.isAfter(now) && r['status'] != 'completed' && r['status'] != 'submitted') {
           list.add(PlannerEvent(type: 'Assignment', title: '${r['title'] ?? 'Deadline'}', when: d, priority: '${r['priority'] ?? 'medium'}', subject: '${r['subject'] ?? ''}', id: '${r['id']}'));
         }
       }
-      for (final raw in results[9] as List) {
+      for (final raw in results[2] as List) {
         final r = Map<String, dynamic>.from(raw as Map);
         final d = DateTime.tryParse('${r['starts_at']}')?.toLocal();
         if (d != null && d.isAfter(now)) {
@@ -6384,15 +6348,9 @@ class _NotificationsPageState extends State<NotificationsPage> {
         }
       }
       list.sort((a, b) => a.when.compareTo(b.when));
-      if (!mounted) return;
-      setState(() { events = list; loading = false; });
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        unawaited(NotificationService.instance.syncForCurrentUser());
-      });
+      if (mounted) setState(() { events = list; loading = false; });
     } catch (e) {
       if (mounted) setState(() { error = 'Could not load alerts: $e'; loading = false; });
-    } finally {
-      _loadInProgress = false;
     }
   }
 
@@ -6402,7 +6360,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
           title: const Text('Alerts & Alarms'),
           actions: [IconButton(onPressed: load, tooltip: 'Refresh schedule', icon: const Icon(Icons.refresh_rounded))],
         ),
-        body: loading && events.isEmpty
+        body: loading
             ? const Center(child: CircularProgressIndicator())
             : RefreshIndicator(
                 onRefresh: load,
@@ -6424,7 +6382,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
                           ),
                           const SizedBox(height: 8),
                           Text(
-                            'Get a heads-up notification before your task starts, then a full alarm right when it\'s time—even when DayFlow is closed.',
+                            'Get a heads-up notification before your task starts, then a full alarm right when it\'s time—even when Planvas is closed.',
                             style: TextStyle(color: heroMuted, height: 1.4),
                           ),
                           const SizedBox(height: 14),
@@ -6509,7 +6467,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
                               ),
                               const SizedBox(height: 6),
                               Text(
-                                'Android requires Notifications and Exact Alarms permission so alarms ring on time when DayFlow is closed.',
+                                'Android requires Notifications and Exact Alarms permission so alarms ring on time when Planvas is closed.',
                                 style: TextStyle(color: mutedText, fontSize: 12.5, height: 1.35),
                               ),
                               const SizedBox(height: 10),
@@ -6540,8 +6498,8 @@ class _NotificationsPageState extends State<NotificationsPage> {
                               title: const Text('Pre-task notifications', style: TextStyle(fontWeight: FontWeight.w800)),
                               subtitle: Text('Heads-up notification before scheduled time', style: TextStyle(color: mutedText, fontSize: 12.5)),
                               onChanged: (v) async {
-                                if (mounted) setState(() => remindersEnabled = v);
                                 await AppPreferences.setRemindersEnabled(v);
+                                if (mounted) setState(() => remindersEnabled = v);
                                 await NotificationService.instance.syncForCurrentUser();
                               },
                             ),
@@ -6580,8 +6538,8 @@ class _NotificationsPageState extends State<NotificationsPage> {
                               title: const Text('Exact-time alarm pop', style: TextStyle(fontWeight: FontWeight.w800)),
                               subtitle: Text('Rings & pops at the exact scheduled time even when closed', style: TextStyle(color: mutedText, fontSize: 12.5)),
                               onChanged: (v) async {
-                                if (mounted) setState(() => alarmEnabled = v);
                                 await AppPreferences.setAlarmEnabled(v);
+                                if (mounted) setState(() => alarmEnabled = v);
                                 await NotificationService.instance.syncForCurrentUser();
                               },
                             ),
@@ -6703,17 +6661,24 @@ class _InsightsPageState extends State<InsightsPage> {
         PlannerRepository.selectRows('study_tasks'),
         PlannerRepository.selectRows('assignments'),
         PlannerRepository.selectRows('exams'),
-        NotesRepository.fetchBoards().catchError((_) => <NoteBoard>[]),
-        NotesRepository.fetchAllElementsByBoard().catchError((_) => <String, List<NoteElement>>{}),
       ]);
+      List<NoteBoard> loadedBoards = [];
+      Map<String, List<NoteElement>> loadedNoteEls = {};
+      try {
+        loadedBoards = await NotesRepository.fetchBoards();
+        loadedNoteEls = await NotesRepository.fetchAllElementsByBoard();
+      } catch (_) {
+        loadedBoards = [];
+        loadedNoteEls = {};
+      }
       if (mounted) {
         setState(() {
           sessions = List<Map<String, dynamic>>.from(r[0]);
           tasks = List<Map<String, dynamic>>.from(r[1]);
           assignments = List<Map<String, dynamic>>.from(r[2]);
           exams = List<Map<String, dynamic>>.from(r[3]);
-          noteBoards = r[4] as List<NoteBoard>;
-          noteElementsByBoard = r[5] as Map<String, List<NoteElement>>;
+          noteBoards = loadedBoards;
+          noteElementsByBoard = loadedNoteEls;
           loading = false;
           error = null;
         });
@@ -6760,19 +6725,22 @@ class _InsightsPageState extends State<InsightsPage> {
     final completion = tasks.isEmpty ? 0.0 : completedTasks / tasks.length;
     final avgSeconds = filtered.isEmpty ? 0 : totalSeconds ~/ filtered.length;
     final longest = filtered.fold<int>(0, (a, b) => seconds(b) > a ? seconds(b) : a);
-    final dailySecondsByDate = <DateTime, int>{};
-    for (final session in filtered) {
-      final startedAt = DateTime.tryParse('${session['started_at']}')?.toLocal();
-      if (startedAt == null) continue;
-      final date = DateTime(startedAt.year, startedAt.month, startedAt.day);
-      dailySecondsByDate.update(date, (total) => total + seconds(session), ifAbsent: () => seconds(session));
-    }
-    final studyDays = dailySecondsByDate.length;
+    final studyDays = filtered
+        .map((s) {
+          final d = DateTime.tryParse('${s['started_at']}')?.toLocal();
+          return d == null ? '' : DateFormat('yyyy-MM-dd').format(d);
+        })
+        .where((d) => d.isNotEmpty)
+        .toSet()
+        .length;
     final chartDays = chartView == 'Month' ? 30 : 7;
     final chartEnd = selectedRange?.end ?? DateTime.now();
     final daily = List<int>.generate(chartDays, (i) {
       final d = DateTime(chartEnd.year, chartEnd.month, chartEnd.day).subtract(Duration(days: chartDays - 1 - i));
-      return dailySecondsByDate[d] ?? 0;
+      return filtered.where((s) {
+        final x = DateTime.tryParse('${s['started_at']}')?.toLocal();
+        return x != null && x.year == d.year && x.month == d.month && x.day == d.day;
+      }).fold<int>(0, (a, b) => a + seconds(b));
     });
     final tasksById = {for (final t in tasks) '${t['id']}': t};
     final subjectSeconds = <String, int>{};
@@ -7882,7 +7850,6 @@ Future<Map<String, dynamic>?> showItemEditorSheet(
 }) =>
     showModalBottomSheet<Map<String, dynamic>>(
       context: context,
-      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
@@ -9072,7 +9039,6 @@ class _SubjectManagerPageState extends State<SubjectManagerPage> {
   Future<void> edit([Map<String, dynamic>? existing]) async {
     final result = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
-      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
@@ -9299,7 +9265,7 @@ class _SettingsPageState extends State<SettingsPage> {
       const extraTables = <String>['work_projects', 'goals', 'habits', 'habit_entries', 'planner_templates', 'activity_history'];
       final profile = await ProfileRepository.fetchProfile(uid);
       final backup = <String, dynamic>{
-        'app': 'Day Flow',
+        'app': 'Planvas',
         'version': 6,
         'exported_at': DateTime.now().toUtc().toIso8601String(),
         'profile': profile,
@@ -9329,14 +9295,14 @@ class _SettingsPageState extends State<SettingsPage> {
       final ts = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
       final dir = Directory('${Directory.systemTemp.path}/dayflow_backups');
       if (!await dir.exists()) await dir.create(recursive: true);
-      final file = File('${dir.path}/dayflow_backup_$ts.json');
+      final file = File('${dir.path}/planvas_backup_$ts.json');
       await file.writeAsString(prettyJson);
       await Clipboard.setData(ClipboardData(text: prettyJson));
       if (mounted) {
         showAutoDismissSnackBar(context, 'Backup ready & copied to clipboard.');
       }
       try {
-        await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], text: 'Day Flow backup ($ts)'));
+        await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], text: 'Planvas backup ($ts)'));
       } catch (_) {}
     } catch (e) {
       if (mounted) showAutoDismissSnackBar(context, 'Could not export backup right now.');
@@ -9348,7 +9314,6 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _restore() async {
     final jsonText = await showModalBottomSheet<String>(
       context: context,
-      sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
@@ -9359,8 +9324,8 @@ class _SettingsPageState extends State<SettingsPage> {
     try {
       final decoded = jsonDecode(jsonText.trim());
       final appTag = decoded is Map ? '${decoded['app'] ?? ''}'.trim().toLowerCase() : '';
-      if (decoded is! Map || (appTag != 'dayflow' && appTag != 'day flow')) {
-        throw const FormatException('This does not look like a Day Flow backup.');
+      if (decoded is! Map || (appTag != 'planvas' && appTag != 'dayflow' && appTag != 'day flow')) {
+        throw const FormatException('This does not look like a Planvas backup.');
       }
       final uid = currentUid();
       if (uid == null) throw StateError('Sign in first.');
@@ -9368,7 +9333,7 @@ class _SettingsPageState extends State<SettingsPage> {
         context,
         icon: Icons.merge_type_rounded,
         title: 'Restore this backup?',
-        subtitle: 'Merge records into your Day Flow account',
+        subtitle: 'Merge records into your Planvas account',
         message: 'Matching items will be updated and missing ones added.',
         confirmLabel: 'Restore backup',
       );
@@ -9477,7 +9442,7 @@ class _SettingsPageState extends State<SettingsPage> {
       icon: Icons.delete_forever_rounded,
       title: 'Confirm permanent deletion',
       subtitle: 'Step 2 of 2 — cannot be undone',
-      message: 'Are you sure you want to delete all of your DayFlow data?',
+      message: 'Are you sure you want to delete all of your Planvas data?',
       cancelLabel: 'Keep data',
       confirmLabel: 'Delete everything',
       destructive: true,
@@ -9671,52 +9636,12 @@ class _SettingsPageState extends State<SettingsPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      value: use24,
-                      title: const Text('24-hour clock', style: TextStyle(fontWeight: FontWeight.w700)),
-                      onChanged: (v) async {
-                        if (mounted) setState(() => use24 = v);
-                        await AppPreferences.setTimeFormat24h(v);
-                      },
-                    ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      value: monday,
-                      title: const Text('Week starts on Monday', style: TextStyle(fontWeight: FontWeight.w700)),
-                      onChanged: (v) async {
-                        if (mounted) setState(() => monday = v);
-                        await AppPreferences.setWeekStartsMonday(v);
-                      },
-                    ),
+                    SwitchListTile(contentPadding: EdgeInsets.zero, value: use24, title: const Text('24-hour clock', style: TextStyle(fontWeight: FontWeight.w700)), onChanged: (v) async { await AppPreferences.setTimeFormat24h(v); if (mounted) setState(() => use24 = v); }),
+                    SwitchListTile(contentPadding: EdgeInsets.zero, value: monday, title: const Text('Week starts on Monday', style: TextStyle(fontWeight: FontWeight.w700)), onChanged: (v) async { await AppPreferences.setWeekStartsMonday(v); if (mounted) setState(() => monday = v); }),
                     const Divider(height: 16),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      value: showWorkspace,
-                      title: const Text('Home quick-stat pills', style: TextStyle(fontWeight: FontWeight.w700)),
-                      onChanged: (v) async {
-                        if (mounted) setState(() => showWorkspace = v);
-                        await AppPreferences.setDashboardSection('workspace', v);
-                      },
-                    ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      value: showCalendar,
-                      title: const Text('Home calendar', style: TextStyle(fontWeight: FontWeight.w700)),
-                      onChanged: (v) async {
-                        if (mounted) setState(() => showCalendar = v);
-                        await AppPreferences.setDashboardSection('calendar', v);
-                      },
-                    ),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      value: showComingUp,
-                      title: const Text('Home upcoming list', style: TextStyle(fontWeight: FontWeight.w700)),
-                      onChanged: (v) async {
-                        if (mounted) setState(() => showComingUp = v);
-                        await AppPreferences.setDashboardSection('coming_up', v);
-                      },
-                    ),
+                    SwitchListTile(contentPadding: EdgeInsets.zero, value: showWorkspace, title: const Text('Home quick-stat pills', style: TextStyle(fontWeight: FontWeight.w700)), onChanged: (v) async { await AppPreferences.setDashboardSection('workspace', v); if (mounted) setState(() => showWorkspace = v); }),
+                    SwitchListTile(contentPadding: EdgeInsets.zero, value: showCalendar, title: const Text('Home calendar', style: TextStyle(fontWeight: FontWeight.w700)), onChanged: (v) async { await AppPreferences.setDashboardSection('calendar', v); if (mounted) setState(() => showCalendar = v); }),
+                    SwitchListTile(contentPadding: EdgeInsets.zero, value: showComingUp, title: const Text('Home upcoming list', style: TextStyle(fontWeight: FontWeight.w700)), onChanged: (v) async { await AppPreferences.setDashboardSection('coming_up', v); if (mounted) setState(() => showComingUp = v); }),
                     const Divider(height: 18),
                     Text('Default task duration', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13, color: mutedText)),
                     const SizedBox(height: 8),
@@ -9751,11 +9676,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       value: reminders,
                       title: const Text('Pre-task notifications', style: TextStyle(fontWeight: FontWeight.w700)),
                       subtitle: Text('Heads-up alert before scheduled time', style: TextStyle(color: mutedText, fontSize: 12)),
-                      onChanged: (v) async {
-                        if (mounted) setState(() => reminders = v);
-                        await AppPreferences.setRemindersEnabled(v);
-                        await NotificationService.instance.syncForCurrentUser();
-                      },
+                      onChanged: (v) async { await AppPreferences.setRemindersEnabled(v); if (mounted) setState(() => reminders = v); await NotificationService.instance.syncForCurrentUser(); },
                     ),
                     Wrap(
                       spacing: 8,
@@ -9782,11 +9703,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       value: alarms,
                       title: const Text('Exact-time alarms', style: TextStyle(fontWeight: FontWeight.w700)),
                       subtitle: Text('Allow alarms on items where “Set alarm” is ticked', style: TextStyle(color: mutedText, fontSize: 12)),
-                      onChanged: (v) async {
-                        if (mounted) setState(() => alarms = v);
-                        await AppPreferences.setAlarmEnabled(v);
-                        await NotificationService.instance.syncForCurrentUser();
-                      },
+                      onChanged: (v) async { await AppPreferences.setAlarmEnabled(v); if (mounted) setState(() => alarms = v); await NotificationService.instance.syncForCurrentUser(); },
                     ),
                   ],
                 ),
@@ -9826,7 +9743,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     icon: Icons.restore_rounded,
                     color: accent,
                     title: 'Restore backup',
-                    subtitle: 'Merge a DayFlow JSON backup',
+                    subtitle: 'Merge a Planvas JSON backup',
                     onTap: _restore,
                   ),
                 ],
@@ -9890,7 +9807,6 @@ Future<bool?> showDayFlowConfirmSheet(
 }) {
   return showModalBottomSheet<bool>(
     context: context,
-    sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
     showDragHandle: true,
     backgroundColor: Theme.of(context).scaffoldBackgroundColor,
     builder: (ctx) {
@@ -10001,7 +9917,6 @@ Future<void> showDayFlowItemActionsSheet(
 }) async {
   await showModalBottomSheet<void>(
     context: context,
-    sheetAnimationStyle: DayFlowMotion.sheetAnimation(context),
     showDragHandle: true,
     backgroundColor: Theme.of(context).scaffoldBackgroundColor,
     builder: (ctx) => SafeArea(
@@ -10430,7 +10345,7 @@ class _RestoreBackupSheetState extends State<_RestoreBackupSheet> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text('Restore Backup', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w900)),
-                      Text('Paste your exported DayFlow JSON backup', style: TextStyle(fontSize: 12.5, color: mutedText)),
+                      Text('Paste your exported Planvas JSON backup', style: TextStyle(fontSize: 12.5, color: mutedText)),
                     ],
                   ),
                 ),
@@ -10450,7 +10365,7 @@ class _RestoreBackupSheetState extends State<_RestoreBackupSheet> {
                   ActionChip(
                     avatar: Icon(Icons.description_outlined, size: 16, color: mint),
                     label: Text(
-                      f.path.split(Platform.pathSeparator).last.replaceFirst('dayflow_backup_', '').replaceFirst('.json', ''),
+                      f.path.split(Platform.pathSeparator).last.replaceFirst('planvas_backup_', '').replaceFirst('dayflow_backup_', '').replaceFirst('.json', ''),
                       style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
                     ),
                     onPressed: () async {
@@ -10473,7 +10388,7 @@ class _RestoreBackupSheetState extends State<_RestoreBackupSheet> {
                 maxLines: 7,
                 style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
                 decoration: const InputDecoration(
-                  hintText: 'Paste your Day Flow JSON backup here, or tap a quick option above…',
+                  hintText: 'Paste your Planvas JSON backup here, or tap a quick option above…',
                   border: InputBorder.none,
                   enabledBorder: InputBorder.none,
                   focusedBorder: InputBorder.none,
