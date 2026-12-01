@@ -6,6 +6,19 @@ Planvas is an Android-first personal productivity and planning app built with Fl
 
 Planvas combines **Plan** and **Canvas**. The Planner provides structure for tasks, deadlines, and events, while the Notes canvas gives ideas and reference material room to grow visually. The name reflects the app’s goal of bringing structured planning and open-ended thinking together.
 
+## Screenshots
+
+| Dashboard | Planner |
+|---|---|
+| ![Planvas Dashboard](Images/Dashboard.png) | ![Planvas Planner](Images/Planner.png) |
+
+| Notes | Inside a Note |
+|---|---|
+| ![Planvas Notes](Images/Notes.png) | ![Planvas Note Canvas](Images/Inside%20a%20Note.png) |
+
+| Focus | Insights |
+|---|---|
+| ![Planvas Focus](Images/Focus.png) | ![Planvas Insights](Images/Insights.png) |
 ## Contents
 
 - [Why the name Planvas?](#why-the-name-planvas)
